@@ -35,6 +35,7 @@ configMapGenerator:
       - scripts/wait-for-topics.sh
   - name: backend-bootstrap
     files:
+      - config/topics.txt
       - scripts/wait-for-topics.sh
       - scripts/wait-for-machines.sh
 

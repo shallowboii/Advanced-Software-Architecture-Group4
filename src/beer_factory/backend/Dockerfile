@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build from src/beer_factory:
 # docker build -f backend/Dockerfile -t beer-factory/backend:dev .
-FROM maven:3.10.2-eclipse-temurin-17-noble AS build
+FROM maven:3.9.9-eclipse-temurin-17 AS build
 
 # The heartbeat compatibility test compiles a C publisher fixture.
 RUN apt-get update \

@@ -2,6 +2,11 @@
 ## Wait for all topics to exist
 set -eu
 
+if [ ! -r /bootstrap/topics.txt ]; then
+  echo "Missing or unreadable topic list: /bootstrap/topics.txt" >&2
+  exit 1
+fi
+
 while :; do
   if /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9093 --list > /tmp/topics.txt 2>/dev/null; then
     ready=true
