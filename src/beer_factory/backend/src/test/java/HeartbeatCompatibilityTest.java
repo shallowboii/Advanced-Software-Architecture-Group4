@@ -29,7 +29,7 @@ class HeartbeatCompatibilityTest {
     }
 
     @Test void bothSchedulersAcceptActualCPublisherBytesForEveryMachine() throws Exception {
-        Path mqtt = Path.of("../../../../machine_commons/machine_mqtt").toAbsolutePath().normalize();
+        Path mqtt = Path.of("../machine_commons/machine_mqtt").toAbsolutePath().normalize();
         run("make", "-s", "-C", mqtt.toString(), "build/test-heartbeat");
         Path fixtures = directory.resolve("heartbeats.bin");
         run(mqtt.resolve("build/test-heartbeat").toString(), "--write-fixtures", fixtures.toString());

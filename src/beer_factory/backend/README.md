@@ -1,0 +1,93 @@
+# Brewery backend
+
+The backend and production schedulers share one Maven project at `backend/pom.xml`,
+with application code in `src/main/java` and tests in `src/test/java`.
+`GreedyScheduler` and `StarScheduler` are the supported scheduler entry points.
+
+The real plant has one machine of each type, except for 24
+`fermentation_maturation` tanks numbered 0 through 23. Kubernetes configuration
+and shared simulation-time setup are documented in `../deploy/README.md`.
+
+## Docker
+
+From `src/beer_factory`, build with one command; no host Java or Maven is needed:
+
+```sh
+docker build -f backend/Dockerfile -t beer-factory/backend:dev .
+```
+
+The build runs all backend tests, including the C/Java heartbeat compatibility
+test. The runtime image contains Java 17, the application classes and runtime
+dependencies. It starts `GreedyScheduler` with six batches by default, running
+as a non-root user.
+
+Run it on the Docker network containing your brokers. For a network named
+`beer-factory`:
+
+```sh
+docker run --rm --network beer-factory --env-file deploy/config/simulation.env \
+  beer-factory/backend:dev
+```
+
+To select Star and ten batches, append `StarScheduler 10` to that command.
+To run the mock machines, append `MockMachines` instead. Java runs directly
+as the container's main process and receives container stop signals.
+
+The image defaults to `KAFKA_BROKERS=kafka:9093`,
+`MQTT_URI=tcp://rabbitmq:1883` and `REDIS_HOST=redis`, matching the Kubernetes
+service names. Override those environment variables for another network;
+Kafka's advertised broker address must also be reachable there. The existing
+Redis, MQTT credential and simulation-time environment variables still apply.
+
+`deploy/scripts/images.sh` also builds, loads into Minikube, and exports the
+backend image alongside the six controller images. Starting the backend in
+Kubernetes requires a scheduler Job manifest.
+
+## Mock machines
+
+Use `MockMachines` instead of real controllers. Do not run both against the same
+Kafka topics: both would respond to START commands for the same machine IDs.
+Kafka and Redis must be available; mocks do not implement MQTT monitoring.
+
+From `src/beer_factory`, first load the shared time setting:
+
+```sh
+set -a
+. ./deploy/config/simulation.env
+set +a
+mvn -f backend/pom.xml compile exec:java -Dexec.mainClass=MockMachines
+```
+
+Wait for the mock's `ready` log, then start a scheduler in a second terminal
+with the same environment, for example:
+
+```sh
+mvn -f backend/pom.xml compile exec:java -Dexec.args="6"
+```
+
+To inject an error use `-Dexec.args="--fail batch2:boiling"` on the mock command.
+Both sides honor `KAFKA_BROKERS` (default `localhost:9092`), `TOPIC_PREFIX`
+(default `asaat67.`), and `MACHINE_ID_BASE` (default `0`). Mocks read the real
+duration supplied by the scheduler's binary `duration_s` parameter; they do not
+scale it a second time.
+
+Commands and statuses use the 1040-byte `kafka_message_t` layout implemented by
+`Wire`, on `asaat67.machine.<type>` with a decimal machine-ID key. The mock models
+all 24 tanks independently, emits RUNNING then IDLE or injected ERROR, and rejects
+an overlapping START for a different batch. Repeating START for the active batch
+does not schedule another completion. This is an in-memory test fixture and does
+not simulate controller restart recovery or STOP/FLUSH.
+
+## Tests
+
+```sh
+mvn -f backend/pom.xml test
+make -C machine_commons test
+make -C boiling test
+make -C machine_commons/machine_mqtt test
+```
+
+Java tests use Kafka's in-memory `MockProducer` and a manually advanced timer.
+The heartbeat compatibility tests also use `make` and a C11 compiler with pthread
+support to capture actual C publisher bytes and pass them into both schedulers'
+decoders. They require no running brokers, cluster or production processes.
