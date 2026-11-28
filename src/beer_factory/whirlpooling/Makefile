@@ -8,9 +8,6 @@ CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -Werror -O2
 LDFLAGS ?=
 LDLIBS ?=
 
-TIME_DIVISOR ?= 1
-CPPFLAGS += -DTIME_DIVISOR=$(TIME_DIVISOR)
-
 CORE := src/whirlpooling.c src/whirlpooling.h
 
 # ---- Controller (Kafka + MQTT heartbeat) -----------------------------------
@@ -39,7 +36,7 @@ POSIX_CPPFLAGS := -D_POSIX_C_SOURCE=200809L
 
 CONTROLLER_SOURCES := src/main.c src/whirlpooling.c \
 	$(MQTT_COMMONS)/heartbeat.c $(KAFKA_COMMONS)/machine_kafka.c $(MQTT_SOURCES)
-CONTROLLER_HEADERS := src/whirlpooling.h $(MQTT_COMMONS)/heartbeat.h \
+CONTROLLER_HEADERS := ../machine_commons/simulation_clock.h src/whirlpooling.h $(MQTT_COMMONS)/heartbeat.h \
 	$(MQTT_COMMONS)/mqtt.h $(MQTT_COMMONS)/mqtt_pal.h \
 	$(KAFKA_COMMONS)/machine_kafka.h
 

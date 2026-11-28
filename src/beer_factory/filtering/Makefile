@@ -11,9 +11,6 @@ MQTT_COMMONS ?= ../machine_commons/machine_mqtt
 MQTT_C_DIR ?=
 MQTT_LIBS ?= -lmqttc
 
-TIME_DIVISOR ?= 1
-CPPFLAGS += -DTIME_DIVISOR=$(TIME_DIVISOR)
-
 .PHONY: all test clean
 
 all: build/filtering
@@ -37,7 +34,7 @@ MQTT_SOURCES =
 MQTT_LINK = $(MQTT_LIBS)
 endif
 
-build/filtering: src/main.c src/filtering.c src/filtering.h $(MQTT_COMMONS)/heartbeat.c $(MQTT_COMMONS)/heartbeat.h $(MQTT_COMMONS)/mqtt.h $(MQTT_COMMONS)/mqtt_pal.h $(MQTT_SOURCES) $(KAFKA_COMMONS)/machine_kafka.c $(KAFKA_COMMONS)/machine_kafka.h | build
+build/filtering: src/main.c ../machine_commons/simulation_clock.h src/filtering.c src/filtering.h $(MQTT_COMMONS)/heartbeat.c $(MQTT_COMMONS)/heartbeat.h $(MQTT_COMMONS)/mqtt.h $(MQTT_COMMONS)/mqtt_pal.h $(MQTT_SOURCES) $(KAFKA_COMMONS)/machine_kafka.c $(KAFKA_COMMONS)/machine_kafka.h | build
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -I$(KAFKA_COMMONS) $(KAFKA_CFLAGS) -Isrc -I$(MQTT_COMMONS) $(MQTT_CPPFLAGS) $(CFLAGS) src/main.c src/filtering.c $(MQTT_COMMONS)/heartbeat.c $(MQTT_SOURCES) $(KAFKA_COMMONS)/machine_kafka.c $(LDFLAGS) $(KAFKA_LIBS) $(MQTT_LINK) $(LDLIBS) -pthread -o $@
 
 

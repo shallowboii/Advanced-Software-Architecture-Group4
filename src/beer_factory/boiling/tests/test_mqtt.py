@@ -1,7 +1,7 @@
 """Check a machine's MQTT heartbeats with a protocol peer on localhost:1883.
 
-Stop any local broker before running. The heartbeat payload uses the shared
-library's native pair of integers: Unix timestamp and machine index.
+Stop any local broker before running. Heartbeats have a little-endian 32-bit
+Unix timestamp followed by a zero-padded 32-byte ASCII machine name.
 """
 import argparse
 import os
@@ -35,7 +35,10 @@ def read_packet(connection):
 
 def run(binary, machine="boiling", disconnect=False):
     expected_id = (machine.upper() + "-7").encode()
-    expected_topic = machine.encode()
+    expected_topic = b"heartbeat"
+    # Keep the protocol test short and independent of the caller's timescale.
+    seconds_per_hour = 3600
+    heartbeat_interval = 5 * seconds_per_hour / 3600
     with socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", 1883))
@@ -45,7 +48,8 @@ def run(binary, machine="boiling", disconnect=False):
             [binary, "7"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env={**os.environ, "MQTT_HOST": "127.0.0.1", "MQTT_PORT": "1883",
-                 "MQTT_USERNAME": "admin", "MQTT_PASSWORD": "admin123"},
+                 "MQTT_USERNAME": "admin", "MQTT_PASSWORD": "admin123",
+                 "SECONDS_PER_SIM_HOUR": str(seconds_per_hour)},
         )
         try:
             connection, _ = listener.accept()
@@ -73,9 +77,9 @@ def run(binary, machine="boiling", disconnect=False):
                     assert body[2:2 + topic_size] == expected_topic
                     offset = 2 + topic_size
                     packet_id = body[offset:offset + 2]
-                    timestamp, machine_idx = struct.unpack("@ii", body[offset + 2:])
+                    timestamp, name = struct.unpack("<i32s", body[offset + 2:])
                     assert abs(timestamp - time.time()) < 5
-                    assert machine_idx == 7
+                    assert name == expected_id.ljust(32, b"\0")
                     arrivals.append(time.monotonic())
                     connection.sendall(b"\x40\x02" + packet_id)
 
@@ -83,7 +87,9 @@ def run(binary, machine="boiling", disconnect=False):
                     connection.shutdown(socket.SHUT_RDWR)
                 else:
                     for before, after in zip(arrivals, arrivals[1:]):
-                        assert 4.0 <= after - before <= 7.0
+                        # Simulated seconds are rounded down; the first interval
+                        # can be up to one simulated second shorter.
+                        assert heartbeat_interval - seconds_per_hour / 3600 <= after - before <= heartbeat_interval + 2
                     process.send_signal(signal.SIGTERM)
 
             if disconnect:

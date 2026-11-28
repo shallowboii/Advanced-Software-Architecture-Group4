@@ -1,3 +1,4 @@
+#include "../../machine_commons/simulation_clock.h"
 #include "heartbeat.h"
 #include "machine_kafka.h"
 #include "whirlpooling.h"
@@ -71,6 +72,10 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
+  unsigned int seconds_per_sim_hour;
+  if (!simulation_clock_init(&seconds_per_sim_hour))
+    return EXIT_FAILURE;
+
   long machine_number = atoi(argv[1]);
   if (machine_number < 0) {
     printf("Machine number must be >= 0\n");
@@ -102,10 +107,7 @@ int main(int argc, char **argv) {
       break;
     }
 
-    /* Simulated seconds: real time scaled by TIME_DIVISOR, kept below a second
-     * so a fast clock does not round steps to whole real seconds. */
-    c.now = (uint64_t)now.tv_sec * TIME_DIVISOR +
-            (uint64_t)now.tv_nsec * TIME_DIVISOR / 1000000000;
+    c.now = simulation_clock_seconds(&now, seconds_per_sim_hour);
     kafka_poll(consumer, on_message, &c);
     rd_kafka_poll(c.producer, 0);
 
@@ -116,9 +118,9 @@ int main(int argc, char **argv) {
       send_status(&c, KAFKA_IDLE);
     }
 
-    heartbeat_update(MACHINE_TYPE, now.tv_sec);
-    /* Short pause: at 1 s = 1 h a one-second sleep is a simulated hour. */
-    nanosleep(&(struct timespec){.tv_nsec = 2000000}, NULL);
+    heartbeat_update(HEARTBEAT_TOPIC, c.now);
+    /* Keep polling below the accelerated five-simulated-second heartbeat period. */
+    nanosleep(&(struct timespec){.tv_nsec = 100000}, NULL);
   }
 
   if (mqtt_on)

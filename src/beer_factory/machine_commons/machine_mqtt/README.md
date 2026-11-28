@@ -1,53 +1,28 @@
 # Machine MQTT heartbeats
 
-All six C machines use this shared library to publish a heartbeat every five
-seconds on their machine-type topic (for example, `boiling`). The payload is
-`machine_heartbeat_t`: a Unix timestamp and machine index, both native C integers.
+All six C controller types publish on the common `heartbeat` topic, matching the
+Java schedulers' subscription. `HEARTBEAT_TOPIC` in `heartbeat.h` supplies the
+controller topic. The first update publishes immediately, then every **5 simulated
+seconds**. Both Java schedulers flag silence at **30 simulated seconds** since
+the last received heartbeat. Both durations use `SECONDS_PER_SIM_HOUR`:
 
-## Run with the Compose services
+`real seconds = simulated seconds * SECONDS_PER_SIM_HOUR / 3600`
 
-From `src/beer_factory`, build the machine images and start the full stack:
+| `SECONDS_PER_SIM_HOUR` | Heartbeat interval | Scheduler silence timeout |
+| --- | --- | --- |
+| `1` (default) | approximately 1.389 ms | approximately 8.333 ms |
+| `60` | approximately 83.333 ms | 500 ms |
+| `3600` | 5 real seconds | 30 real seconds |
 
-```sh
-docker compose up -d --build
-```
+Controllers pass their simulated clock to the library. Schedulers use monotonic
+nanosecond timestamps captured in the MQTT receive callback, so fractional real
+seconds are preserved and time spent waiting in the inbox counts toward the
+timeout. Poll waits are kept below the heartbeat interval at accelerated scales.
+Actual delivery and detection still depend on CPU scheduling and I/O latency;
+these timers do not provide a hard real-time guarantee on Kubernetes.
 
-This starts one controller for each of the six machine types, with machine
-number `0`, alongside RabbitMQ, Kafka and Redis. Controllers wait for RabbitMQ's
-MQTT listener and Kafka's topic setup before starting. The topic setup creates
-`asaat67.machine.<machine-type>` for each machine and exits successfully.
-
-Each Docker build runs the machine's tests before building its controller. The
-tank image uses `make test-reuse`; its legacy test suite still targets an older
-API. Images contain the controller and its runtime dependencies.
-
-Use `docker compose logs -f` to inspect the stack and `docker compose down` to
-stop it. Broker data volumes are retained.
-
-The RabbitMQ service enables its MQTT plugin and exposes port 1883. Machines
-running on the host use the published ports by default:
-
-| Setting | Default |
-| --- | --- |
-| `KAFKA_BROKERS` | `localhost:9092` |
-| `MQTT_HOST` | `localhost` |
-| `MQTT_PORT` | `1883` |
-| `MQTT_USERNAME` | `admin` |
-| `MQTT_PASSWORD` | `admin123` |
-
-These credentials match `docker-compose.yml`. Override the environment variables
-if you change the RabbitMQ account. Set both MQTT credential variables to empty
-strings to connect without authentication to a different broker.
-
-For a machine running on the Compose `messaging` network, use the internal
-service addresses instead:
-
-```sh
-KAFKA_BROKERS=kafka:9093 MQTT_HOST=rabbitmq ./build/mashing 0
-```
-
-Kafka topics remain `asaat67.machine.<machine-type>`. MQTT heartbeat topics are
-unchanged.
+The payload's Unix timestamp stays on real time. MQTT I/O and its 60-real-second
+connection keep-alive are serviced on every update.
 
 ## Build and test
 
@@ -56,23 +31,37 @@ make       # build/libheartbeat.a
 make test  # wrapper tests; no broker needed
 ```
 
-Link your application with `build/libheartbeat.a`, a compatible MQTT-C library,
-and the platform threading library. Only MQTT-C headers are included here.
+Link the library with a compatible MQTT-C library and the platform threading
+library. Only MQTT-C headers are included here. The wrapper tests exercise
+payload bytes, identities, connection setup, authentication, cleanup, timing
+and simulated I/O failures.
+
+The scheduler tests also feed bytes captured from the real C publish function
+into both Java heartbeat decoders, covering all 29 deployed controllers and a
+maximum-length name. Run them from `src/beer_factory` with:
+
+```sh
+mvn -f backend/src/scheduling/src/pom.xml test
+```
+
+These tests need `make` and a C11 compiler with pthread support, but no brokers
+or running cluster.
 
 ## API
 
 ```c
 int mqtt_on = *heartbeat_init("BOILING", 7) == MQTT_OK;
-/* Call regularly with monotonic seconds: */
-heartbeat_update("boiling", now_seconds);
+/* Use the same simulated clock as the process controller: */
+uint64_t now_seconds = simulation_clock_seconds(&now, seconds_per_sim_hour);
+heartbeat_update(HEARTBEAT_TOPIC, now_seconds);
 heartbeat_destroy();
 ```
 
-Initialization opens the TCP connection and queues MQTT CONNECT with credentials,
-a clean session, a 60-second keep-alive, and no Last Will. Updates publish with
-QoS 1 and service MQTT I/O. If initialization or runtime I/O fails, the library
-reports the error; the machine can continue processing without heartbeats.
+Initialization opens TCP and queues MQTT CONNECT with credentials, a clean
+session, a 60-second keep-alive, and no Last Will. Updates publish with QoS 1
+and service MQTT I/O. On initialization or runtime failure, the library reports
+the error and controllers can continue processing without heartbeats.
 
 The library owns the socket and client mutex. `heartbeat_destroy()` is safe
-before initialization, after a failed initialization, and on repeated calls.
+before initialization, after failed initialization, and on repeated calls.
 Reinitialization closes the previous connection first.

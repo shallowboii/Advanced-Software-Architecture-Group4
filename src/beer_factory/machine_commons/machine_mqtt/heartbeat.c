@@ -18,16 +18,16 @@
 
 #define SENDBUFSZ 2048
 #define RECVBUFSZ 2048
-
-#define HEARTBEAT_INTERVAL_S 5
+#define HEARTBEAT_INTERVAL_SIM_SECONDS 5
 
 int mqtt_fd = -1;
 static int mqtt_initialized;
-int mqtt_machine_idx;
+static char mqtt_machine_name[HEARTBEAT_NAME_LEN];
+static int heartbeat_sent;
 struct mqtt_client client;
 uint8_t sendbuf[SENDBUFSZ], recvbuf[RECVBUFSZ];
 
-uint64_t last_heartbeat_s = 0;
+static uint64_t next_heartbeat_s;
 enum MQTTErrors mqtt_result = MQTT_OK;
 
 /* Finish nonblocking TCP connection attempts within five seconds per address.
@@ -73,7 +73,22 @@ static int connect_broker(const char *host, const char *port) {
 
 enum MQTTErrors *heartbeat_init(char *machine_prefix, int machine_idx) {
   heartbeat_destroy();
-  mqtt_machine_idx = machine_idx;
+  memset(mqtt_machine_name, 0, sizeof(mqtt_machine_name));
+  if (machine_prefix == NULL) {
+    mqtt_result = MQTT_ERROR_NULLPTR;
+    return &mqtt_result;
+  }
+  int name_len = snprintf(mqtt_machine_name, sizeof(mqtt_machine_name), "%s-%d",
+                          machine_prefix, machine_idx);
+  int ascii = 1;
+  for (const unsigned char *p = (const unsigned char *)machine_prefix; *p; p++)
+    if (*p > 127) ascii = 0;
+  if (machine_prefix[0] == '\0' || machine_idx < 0 || !ascii || name_len < 0 ||
+      (size_t)name_len >= sizeof(mqtt_machine_name)) {
+    fprintf(stderr, "MQTT machine name must fit in 31 ASCII bytes.\n");
+    mqtt_result = MQTT_ERROR_MALFORMED_REQUEST;
+    return &mqtt_result;
+  }
 
   const char *host = getenv("MQTT_HOST");
   const char *port = getenv("MQTT_PORT");
@@ -123,10 +138,7 @@ enum MQTTErrors *heartbeat_init(char *machine_prefix, int machine_idx) {
    * loss. Call mqtt_sync regularly to transmit the request, process the
    * broker's response, and maintain the connection.
    */
-  char machine_name[50];
-  snprintf(machine_name, sizeof(machine_name), "%s-%i", machine_prefix,
-           machine_idx);
-  mqtt_result = mqtt_connect(&client, machine_name, NULL, NULL, 0,
+  mqtt_result = mqtt_connect(&client, mqtt_machine_name, NULL, NULL, 0,
                              username[0] != '\0' ? username : NULL,
                              password[0] != '\0' ? password : NULL,
                              MQTT_CONNECT_CLEAN_SESSION, 60);
@@ -140,18 +152,26 @@ enum MQTTErrors *heartbeat_init(char *machine_prefix, int machine_idx) {
 
   mqtt_fd = fd;
   mqtt_initialized = 1;
-  last_heartbeat_s = 0;
+  next_heartbeat_s = 0;
+  heartbeat_sent = 0;
   return &mqtt_result;
 }
 
 enum MQTTErrors *heartbeat_send(const char *topic) {
   machine_heartbeat_t hb = {
-      .timestamp = time(NULL),
-      .machine_idx = mqtt_machine_idx,
+      .timestamp = (int32_t)time(NULL),
   };
+  memcpy(hb.machine_name, mqtt_machine_name, sizeof(hb.machine_name));
+
+  /* Serialize explicitly instead of publishing native struct byte order. */
+  uint8_t payload[HEARTBEAT_PAYLOAD_SIZE];
+  uint32_t timestamp = (uint32_t)hb.timestamp;
+  for (unsigned int i = 0; i < 4; i++)
+    payload[i] = (uint8_t)(timestamp >> (8 * i));
+  memcpy(payload + 4, hb.machine_name, sizeof(hb.machine_name));
 
   mqtt_result =
-      mqtt_publish(&client, topic, &hb, sizeof(hb), MQTT_PUBLISH_QOS_1);
+      mqtt_publish(&client, topic, payload, sizeof(payload), MQTT_PUBLISH_QOS_1);
   return &mqtt_result;
 }
 
@@ -175,12 +195,16 @@ enum MQTTErrors *heartbeat_sync(void) {
 }
 
 enum MQTTErrors *heartbeat_update(const char *topic, uint64_t now_s) {
-  uint64_t elapsed_s = (uint64_t)(now_s - last_heartbeat_s);
-
   if (mqtt_initialized && mqtt_result == MQTT_OK) {
-    if (elapsed_s >= HEARTBEAT_INTERVAL_S) {
+    if (!heartbeat_sent || now_s >= next_heartbeat_s) {
       heartbeat_send(topic);
-      last_heartbeat_s = now_s;
+      if (!heartbeat_sent)
+        next_heartbeat_s = now_s + HEARTBEAT_INTERVAL_SIM_SECONDS;
+      else
+        /* Keep the five-second schedule after delays without catch-up bursts. */
+        next_heartbeat_s += ((now_s - next_heartbeat_s) /
+            HEARTBEAT_INTERVAL_SIM_SECONDS + 1) * HEARTBEAT_INTERVAL_SIM_SECONDS;
+      heartbeat_sent = 1;
     }
 
     if (mqtt_result == MQTT_OK) {

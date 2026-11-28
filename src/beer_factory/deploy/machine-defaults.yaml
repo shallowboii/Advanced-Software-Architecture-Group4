@@ -1,4 +1,4 @@
-# Applied to all six machine Deployments by kustomization.yaml.
+# Applied to machine Deployments and the tank StatefulSet by kustomization.yaml.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

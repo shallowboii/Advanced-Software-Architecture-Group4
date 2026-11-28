@@ -14,6 +14,7 @@ static size_t tick;
 static unsigned int clock_calls;
 static enum MQTTErrors status;
 static uint64_t next_heartbeat;
+static int heartbeat_sent;
 
 static int scenario(const char *name) {
   const char *value = getenv("CONTROLLER_SCENARIO");
@@ -107,7 +108,9 @@ enum MQTTErrors *heartbeat_update(const char *topic, uint64_t now_s) {
   if (now_s >= next_heartbeat) {
     printf("SEND %ld %s\n", (long)ticks[tick], topic);
     status = scenario("send-error") ? MQTT_ERROR_SOCKET_ERROR : MQTT_OK;
-    next_heartbeat = now_s + 5;
+    if (!heartbeat_sent) next_heartbeat = now_s + 5;
+    else next_heartbeat += ((now_s - next_heartbeat) / 5 + 1) * 5;
+    heartbeat_sent = 1;
   }
   if (status == MQTT_OK)
     heartbeat_sync();

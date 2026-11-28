@@ -17,17 +17,12 @@
 
 /* T_WHIRLPOOLING = 1 h (FR-10.4); a start can set another run time
  * (whirlpooling_set_duration). */
-/* Speed-up of the simulated clock over real time (3600: 1 s = 1 h).
- * Durations below are simulated seconds; main.c scales the clock. */
-#ifndef TIME_DIVISOR
-#define TIME_DIVISOR 1
-#endif
 
 #define WHIRLPOOLING_DURATION_SECONDS 3600
 
 typedef enum {
-  WHIRLPOOLING_WAIT,      /* UPPAAL location "Wait" */
-  WHIRLPOOLING_WHIRLPOOL  /* UPPAAL location "Whirlpooling" */
+  WHIRLPOOLING_WAIT,     /* UPPAAL location "Wait" */
+  WHIRLPOOLING_WHIRLPOOL /* UPPAAL location "Whirlpooling" */
 } whirlpooling_state_t;
 
 /* The two shared counters passed to Whirlpooling in Beer_Factory.xml. */

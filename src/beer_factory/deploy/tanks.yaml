@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: fermentation-maturation-headless
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: fermentation-maturation
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: fermentation-maturation
+  labels:
+    app.kubernetes.io/component: machine
+spec:
+  serviceName: fermentation-maturation-headless
+  replicas: 24
+  # Avoid launching 24 Kafka CLI JVMs simultaneously on a small Minikube node.
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fermentation-maturation
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fermentation-maturation
+        app.kubernetes.io/component: machine
+    spec:
+      containers:
+        - name: machine
+          image: docker.io/beer-factory/fermentation-maturation:dev
+          command: [/bin/sh, -ec]
+          args:
+            - exec /usr/local/bin/machine "${POD_NAME##*-}"
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name

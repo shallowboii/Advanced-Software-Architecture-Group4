@@ -1,16 +1,26 @@
 #pragma once
 
 #include "mqtt.h"
+#include <stdint.h>
+
+#define HEARTBEAT_TOPIC "heartbeat"
+#define HEARTBEAT_NAME_LEN 32
+#define HEARTBEAT_PAYLOAD_SIZE (4 + HEARTBEAT_NAME_LEN)
 
 typedef struct {
-  int timestamp;
-  int machine_idx;
+  int32_t timestamp;
+  char machine_name[HEARTBEAT_NAME_LEN];
 } machine_heartbeat_t;
+
+_Static_assert(sizeof(machine_heartbeat_t) == HEARTBEAT_PAYLOAD_SIZE,
+               "Heartbeat layout must match the 36-byte scheduler payload");
 
 // Machine prefix is something like "BOILING" or "FERMENTATION" etc...
 // It will form the machine id, like -> "%MACHINE_PREFIX%-%MACHINE_IDX%"
 // Reinitialization closes an existing heartbeat connection first.
 enum MQTTErrors *heartbeat_init(char *machine_prefix, int machine_idx);
+/* Pass simulated monotonic seconds from simulation_clock_seconds(). The first
+ * update publishes immediately, then every 5 simulated seconds. */
 enum MQTTErrors *heartbeat_update(const char *topic, uint64_t now_s);
 enum MQTTErrors *heartbeat_sync(void);
 /* Safe before init, after failed init, and when called more than once. */

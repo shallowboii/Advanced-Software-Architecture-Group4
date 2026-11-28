@@ -1,4 +1,5 @@
 #include "heartbeat.h"
+#include "../../simulation_clock.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -16,20 +17,25 @@
 
 /* Only the test build of heartbeat.c redirects network calls to these doubles. */
 extern struct mqtt_client client;
-extern uint64_t last_heartbeat_s;
 static struct sockaddr address;
 static struct addrinfo broker_address;
 static enum MQTTErrors init_result, connect_result, publish_result;
 static int lookup_result, tcp_result, poll_result, socket_error;
 static unsigned int init_calls, connect_calls, publish_calls, close_calls;
 static unsigned int destroy_calls, free_calls;
-static machine_heartbeat_t published;
+static unsigned char published[36];
 static const char *expected_name;
 static const char *expected_topic;
 static const char *expected_host, *expected_port;
 static const char *expected_username, *expected_password;
 static enum MQTTErrors sync_result;
 static unsigned int sync_calls, disconnect_calls;
+
+time_t test_time(time_t *result) {
+  const time_t timestamp = 0x12345678;
+  if (result != NULL) *result = timestamp;
+  return timestamp;
+}
 
 int test_getaddrinfo(const char *host, const char *port,
                      const struct addrinfo *hints, struct addrinfo **result) {
@@ -140,7 +146,12 @@ enum MQTTErrors mqtt_publish(struct mqtt_client *actual, const char *topic,
   assert(actual == &client);
   assert(strcmp(topic, expected_topic) == 0);
   assert(size == sizeof(published) && flags == MQTT_PUBLISH_QOS_1);
-  memcpy(&published, payload, size);
+  memcpy(published, payload, size);
+  const unsigned char timestamp[] = {0x78, 0x56, 0x34, 0x12};
+  assert(memcmp(published, timestamp, sizeof(timestamp)) == 0);
+  assert(strcmp((const char *)published + 4, expected_name) == 0);
+  for (size_t i = 4 + strlen(expected_name); i < sizeof(published); i++)
+    assert(published[i] == 0);
   return publish_result;
 }
 
@@ -158,6 +169,7 @@ enum MQTTErrors mqtt_disconnect(struct mqtt_client *actual) {
 }
 
 static void reset(void) {
+  unsetenv("SECONDS_PER_SIM_HOUR");
   unsetenv("MQTT_HOST");
   unsetenv("MQTT_PORT");
   unsetenv("MQTT_USERNAME");
@@ -168,13 +180,11 @@ static void reset(void) {
   init_calls = connect_calls = publish_calls = close_calls = 0;
   destroy_calls = free_calls = sync_calls = disconnect_calls = 0;
   expected_name = "BOILING-7";
-  expected_topic = "boiling";
+  expected_topic = HEARTBEAT_TOPIC;
   expected_host = "localhost";
   expected_port = "1883";
   expected_username = "admin";
   expected_password = "admin123";
-  /* Isolate scheduling tests without relying on reinitialization semantics. */
-  last_heartbeat_s = 0;
 }
 
 static void check_cleanup_is_noop(void) {
@@ -185,7 +195,7 @@ static void check_cleanup_is_noop(void) {
   unsigned int previous_publish = publish_calls;
   heartbeat_destroy();
   heartbeat_destroy();
-  heartbeat_update("boiling", 10);
+  heartbeat_update(HEARTBEAT_TOPIC, 10);
   assert(close_calls == previous_close && destroy_calls == previous_destroy);
   assert(disconnect_calls == previous_disconnect && sync_calls == previous_sync);
   assert(publish_calls == previous_publish);
@@ -197,7 +207,7 @@ static void test_initialization_failures(void) {
   assert(*heartbeat_init("BOILING", 7) == MQTT_ERROR_SOCKET_ERROR);
   assert(init_calls == 0 && close_calls == 0 && free_calls == 0);
   assert(*heartbeat_status() == MQTT_ERROR_SOCKET_ERROR);
-  heartbeat_update("boiling", 10);
+  heartbeat_update(HEARTBEAT_TOPIC, 10);
   assert(publish_calls == 0 && sync_calls == 0);
   check_cleanup_is_noop();
 
@@ -238,18 +248,15 @@ static void test_identity_and_timing(char *prefix, const char *name,
   assert(*status == MQTT_OK && status == heartbeat_status());
   assert(init_calls == 1 && connect_calls == 1 && free_calls == 1);
   heartbeat_update(topic, 0);
-  heartbeat_update(topic, 4);
-  assert(publish_calls == 0 && sync_calls == 2);
-  time_t before = time(NULL);
-  assert(heartbeat_update(topic, 5) == status);
-  assert(publish_calls == 1 && sync_calls == 3);
-  assert(published.machine_idx == 7);
-  assert(published.timestamp >= before && published.timestamp <= time(NULL));
-  heartbeat_update(topic, 5);
-  heartbeat_update(topic, 9);
+  assert(publish_calls == 1 && sync_calls == 1);
+  heartbeat_update(topic, 0);
   assert(publish_calls == 1);
-  heartbeat_update(topic, 10);
+  assert(heartbeat_update(topic, 5) == status);
+  assert(publish_calls == 2 && sync_calls == 3);
+  heartbeat_update(topic, 5);
   assert(publish_calls == 2);
+  heartbeat_update(topic, 10);
+  assert(publish_calls == 3);
   heartbeat_destroy();
   assert(disconnect_calls == 1 && destroy_calls == 1 && close_calls == 1);
   check_cleanup_is_noop();
@@ -257,10 +264,16 @@ static void test_identity_and_timing(char *prefix, const char *name,
 
 static void test_reinitialization(void) {
   reset();
-  assert(*heartbeat_init("BOILING", 7) == MQTT_OK);
+  expected_name = "FERMENTATION_MATURATION-23";
+  assert(*heartbeat_init("FERMENTATION_MATURATION", 23) == MQTT_OK);
+  heartbeat_update(HEARTBEAT_TOPIC, 5);
+  assert(publish_calls == 1);
+  expected_name = "BOILING-7";
   assert(*heartbeat_init("BOILING", 7) == MQTT_OK);
   assert(init_calls == 2 && connect_calls == 2);
   assert(disconnect_calls == 1 && destroy_calls == 1 && close_calls == 1);
+  heartbeat_update(HEARTBEAT_TOPIC, 5);
+  assert(publish_calls == 2); /* Shorter names must not retain the old suffix. */
   heartbeat_destroy();
   assert(disconnect_calls == 2 && destroy_calls == 2 && close_calls == 2);
   check_cleanup_is_noop();
@@ -292,29 +305,135 @@ static void test_runtime_failures(void) {
   reset();
   enum MQTTErrors *status = heartbeat_init("BOILING", 7);
   publish_result = MQTT_ERROR_SEND_BUFFER_IS_FULL;
-  heartbeat_update("boiling", 5);
+  heartbeat_update(HEARTBEAT_TOPIC, 5);
   assert(*status == publish_result && sync_calls == 0 && publish_calls == 1);
-  heartbeat_update("boiling", 10);
+  heartbeat_update(HEARTBEAT_TOPIC, 10);
   assert(sync_calls == 0 && publish_calls == 1);
   heartbeat_destroy();
 
   reset();
   status = heartbeat_init("BOILING", 7);
   sync_result = MQTT_ERROR_SOCKET_ERROR;
-  heartbeat_update("boiling", 1);
-  assert(*status == sync_result && sync_calls == 1 && publish_calls == 0);
-  heartbeat_update("boiling", 10);
-  assert(sync_calls == 1 && publish_calls == 0);
+  heartbeat_update(HEARTBEAT_TOPIC, 1);
+  assert(*status == sync_result && sync_calls == 1 && publish_calls == 1);
+  heartbeat_update(HEARTBEAT_TOPIC, 10);
+  assert(sync_calls == 1 && publish_calls == 1);
   heartbeat_destroy();
 }
 
-int main(void) {
+static void test_invalid_names(void) {
+  char *invalid[] = {"", "123456789012345678901234567890", "\xc3\xa9"};
+  for (unsigned int i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+    reset();
+    assert(*heartbeat_init(invalid[i], 23) == MQTT_ERROR_MALFORMED_REQUEST);
+    assert(init_calls == 0 && connect_calls == 0 && free_calls == 0);
+    check_cleanup_is_noop();
+  }
+  reset();
+  assert(*heartbeat_init(NULL, 0) == MQTT_ERROR_NULLPTR);
+  assert(init_calls == 0 && free_calls == 0);
+  check_cleanup_is_noop();
+  reset();
+  assert(*heartbeat_init("BOILING", -1) == MQTT_ERROR_MALFORMED_REQUEST);
+  assert(init_calls == 0 && free_calls == 0);
+  check_cleanup_is_noop();
+}
+
+static void update_at_real_ns(uint64_t real_ns, unsigned int seconds_per_hour) {
+  struct timespec now = {.tv_sec = (time_t)(real_ns / 1000000000),
+                         .tv_nsec = (long)(real_ns % 1000000000)};
+  heartbeat_update(HEARTBEAT_TOPIC, simulation_clock_seconds(&now, seconds_per_hour));
+}
+
+static void test_scaled_intervals(void) {
+  const unsigned int intervals[] = {1, 60, 3600, 2147483647};
+  for (unsigned int i = 0; i < sizeof(intervals) / sizeof(intervals[0]); i++) {
+    reset();
+    char setting[16];
+    snprintf(setting, sizeof(setting), "%u", intervals[i]);
+    assert(setenv("SECONDS_PER_SIM_HOUR", setting, 1) == 0);
+    unsigned int seconds_per_hour;
+    assert(simulation_clock_init(&seconds_per_hour));
+    assert(*heartbeat_init("BOILING", 7) == MQTT_OK);
+    uint64_t numerator = 5ULL * seconds_per_hour;
+    uint64_t interval_ns = (numerator / 3600) * 1000000000 +
+        ((numerator % 3600) * 1000000000 + 3599) / 3600;
+    update_at_real_ns(0, seconds_per_hour);
+    assert(publish_calls == 1); /* Announce immediately even with a slow clock. */
+    update_at_real_ns(interval_ns - 1, seconds_per_hour);
+    assert(publish_calls == 1 && sync_calls == 2);
+    update_at_real_ns(interval_ns, seconds_per_hour);
+    assert(publish_calls == 2);
+    update_at_real_ns(interval_ns, seconds_per_hour);
+    assert(publish_calls == 2);
+    update_at_real_ns(2 * interval_ns, seconds_per_hour);
+    assert(publish_calls == 3);
+    update_at_real_ns(2 * interval_ns - 1, seconds_per_hour);
+    assert(publish_calls == 3 && sync_calls == 6);
+    heartbeat_destroy();
+    check_cleanup_is_noop();
+  }
+
+}
+
+static void test_delays_do_not_shift_the_five_second_schedule(void) {
+  reset();
+  assert(*heartbeat_init("BOILING", 7) == MQTT_OK);
+  heartbeat_update(HEARTBEAT_TOPIC, 0);
+  heartbeat_update(HEARTBEAT_TOPIC, 6); /* Late for the deadline at 5. */
+  assert(publish_calls == 2);
+  heartbeat_update(HEARTBEAT_TOPIC, 9);
+  assert(publish_calls == 2);
+  heartbeat_update(HEARTBEAT_TOPIC, 10); /* Next deadline remains at 10. */
+  assert(publish_calls == 3);
+  heartbeat_update(HEARTBEAT_TOPIC, 100);
+  heartbeat_update(HEARTBEAT_TOPIC, 100);
+  assert(publish_calls == 4); /* Skip missed deadlines without a publish burst. */
+  heartbeat_update(HEARTBEAT_TOPIC, 105);
+  assert(publish_calls == 5);
+  heartbeat_destroy();
+}
+
+/* Export bytes captured from the real heartbeat_send implementation so the
+ * Java tests can feed them directly to both production scheduler decoders. */
+static void write_fixture(FILE *output, char *prefix, int index) {
+  reset();
+  char name[32];
+  int length = snprintf(name, sizeof(name), "%s-%d", prefix, index);
+  assert(length > 0 && (size_t)length < sizeof(name));
+  expected_name = name;
+  assert(*heartbeat_init(prefix, index) == MQTT_OK);
+  heartbeat_update(HEARTBEAT_TOPIC, 5);
+  assert(publish_calls == 1);
+  assert(fwrite(published, sizeof(published), 1, output) == 1);
+  heartbeat_destroy();
+}
+
+int main(int argc, char **argv) {
+  if (argc == 3 && strcmp(argv[1], "--write-fixtures") == 0) {
+    FILE *output = fopen(argv[2], "wb");
+    assert(output != NULL);
+    char *types[] = {"MASHING", "LAUTERING", "BOILING", "WHIRLPOOLING", "FILTERING"};
+    for (unsigned int i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+      write_fixture(output, types[i], 0);
+    for (int i = 0; i < 24; i++)
+      write_fixture(output, "FERMENTATION_MATURATION", i);
+    write_fixture(output, "12345678901234567890123456789", 7);
+    assert(fclose(output) == 0);
+    return 0;
+  }
+  assert(argc == 1);
   reset();
   check_cleanup_is_noop();
   test_initialization_failures();
-  test_identity_and_timing("BOILING", "BOILING-7", "boiling");
+  test_invalid_names();
+  test_scaled_intervals();
+  test_delays_do_not_shift_the_five_second_schedule();
+  test_identity_and_timing("BOILING", "BOILING-7", HEARTBEAT_TOPIC);
   test_identity_and_timing("FERMENTATION_MATURATION",
-                           "FERMENTATION_MATURATION-7", "fermentation_maturation");
+                           "FERMENTATION_MATURATION-7", HEARTBEAT_TOPIC);
+  test_identity_and_timing("12345678901234567890123456789",
+                           "12345678901234567890123456789-7", HEARTBEAT_TOPIC);
   test_runtime_failures();
   test_reinitialization();
   test_broker_settings();

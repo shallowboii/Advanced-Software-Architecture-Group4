@@ -9,6 +9,7 @@ resources:
   - redis.yaml
   - kafka-topics.yaml
   - machines.yaml
+  - tanks.yaml
 
 labels:
   - pairs:
@@ -17,6 +18,8 @@ labels:
 
 configMapGenerator:
   - name: machine-config
+    envs:
+      - config/simulation.env
     literals:
       - KAFKA_BROKERS=kafka:9093
       - MQTT_HOST=rabbitmq
@@ -41,5 +44,5 @@ patches:
     target:
       group: apps
       version: v1
-      kind: Deployment
+      kind: (Deployment|StatefulSet)
       labelSelector: app.kubernetes.io/component=machine

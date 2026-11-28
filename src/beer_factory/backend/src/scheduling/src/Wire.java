@@ -15,7 +15,7 @@ final class Wire {
     static final String[] TYPES = {"START", "STOP", "FLUSH", "IDLE", "RUNNING", "ERROR"};
 
     record Msg(String type, String machineType, int machineId, String batchId,
-               String errorCode, String errorReason) {}
+               String errorCode, String errorReason, double durationSeconds) {}
 
     private static void putStr(ByteBuffer b, int off, int cap, String s) {
         byte[] x = s.getBytes(StandardCharsets.US_ASCII);
@@ -30,18 +30,39 @@ final class Wire {
         return new String(x, StandardCharsets.US_ASCII);
     }
 
-    static byte[] encodeStart(String machineType, int machineId, String batchId,
-                              String messageId, String paramName, double paramValue) {
+    private static ByteBuffer message(int type, String machineType, int machineId,
+                                      String batchId, String messageId) {
         ByteBuffer b = ByteBuffer.allocate(SIZE).order(ByteOrder.LITTLE_ENDIAN);
-        b.putInt(O_TYPE, 0);                                   // KAFKA_START
+        b.putInt(O_TYPE, type);
         putStr(b, O_MTYPE, L_NAME, machineType);
         b.putInt(O_MID, machineId);
         putStr(b, O_BATCH, L_BATCH, batchId);
         putStr(b, O_MSGID, L_MSGID, messageId);
         putStr(b, O_TS, L_TS, Instant.now().truncatedTo(ChronoUnit.SECONDS).toString());
+        return b;
+    }
+
+    static byte[] encodeStart(String machineType, int machineId, String batchId,
+                              String messageId, String paramName, double paramValue) {
+        ByteBuffer b = message(0, machineType, machineId, batchId, messageId);
         putStr(b, O_PARAMS, L_NAME, paramName);
         b.putDouble(O_PARAMS + L_NAME, paramValue);
         b.putLong(O_NPARAMS, 1);
+        return b.array();
+    }
+
+    static byte[] encodeStatus(String type, String machineType, int machineId,
+                               String batchId, String errorCode, String errorReason) {
+        int ordinal = switch (type) {
+            case "IDLE" -> 3;
+            case "RUNNING" -> 4;
+            case "ERROR" -> 5;
+            default -> throw new IllegalArgumentException("Not a status: " + type);
+        };
+        ByteBuffer b = message(ordinal, machineType, machineId, batchId,
+                batchId + "-" + machineType + "-" + type.toLowerCase(java.util.Locale.ROOT));
+        putStr(b, O_ECODE, L_NAME, errorCode);
+        putStr(b, O_EREASON, L_REASON, errorReason);
         return b.array();
     }
 
@@ -55,8 +76,16 @@ final class Wire {
         ByteBuffer b = ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN);
         int t = b.getInt(O_TYPE);
         if (t < 0 || t >= TYPES.length) return null;
+        long count = b.getLong(O_NPARAMS);
+        if (count < 0 || count > MAX_PARAMS) return null;
+        double duration = Double.NaN;
+        for (int i = 0; i < count; i++) {
+            int offset = O_PARAMS + i * PARAM_SIZE;
+            if (getStr(b, offset, L_NAME).equals("duration_s"))
+                duration = b.getDouble(offset + L_NAME);
+        }
         return new Msg(TYPES[t], getStr(b, O_MTYPE, L_NAME), b.getInt(O_MID),
                 getStr(b, O_BATCH, L_BATCH), getStr(b, O_ECODE, L_NAME),
-                getStr(b, O_EREASON, L_REASON));
+                getStr(b, O_EREASON, L_REASON), duration);
     }
 }

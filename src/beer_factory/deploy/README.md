@@ -41,7 +41,61 @@ kubectl apply -k deploy
 kubectl -n beer-factory wait --for=condition=complete job/kafka-topics --timeout=600s
 kubectl -n beer-factory wait --for=condition=Available deployment \
   -l app.kubernetes.io/component=machine --timeout=600s
+kubectl -n beer-factory rollout status statefulset/fermentation-maturation --timeout=600s
 ```
+
+The cluster contains five single-machine Deployments and 24 tank Pods in the
+`fermentation-maturation` StatefulSet. Pod ordinals supply stable, zero-based
+machine IDs: `fermentation-maturation-0` through `fermentation-maturation-23`.
+Every tank has its own Kafka consumer group and MQTT client ID. Tank startup is
+ordered to limit concurrent Kafka CLI initialization on small nodes.
+
+If upgrading the previous single-tank deployment, remove its controller before
+applying these manifests, so two processes cannot claim tank ID 0:
+
+```sh
+kubectl -n beer-factory delete deployment fermentation-maturation --ignore-not-found
+kubectl apply -k deploy
+```
+
+The scheduler is still run separately; these manifests do not package or start it.
+
+## Simulation time
+
+Edit the single `SECONDS_PER_SIM_HOUR` setting in `deploy/config/simulation.env`.
+Kustomize injects it into all 29 controllers through `machine-config`:
+
+| Value | Process speed | Fermentation + maturation |
+| --- | --- | --- |
+| `1` (default) | One simulated hour per real second | 336 real seconds |
+| `60` | One simulated hour per real minute | 336 real minutes |
+| `3600` | Real time | 336 real hours |
+
+Values must be integers from 1 to 2147483647. This replaces the old build-time
+`TIME_DIVISOR`; images do not need rebuilding when the setting changes. Apply the
+manifests to roll out the new configuration. Do this while the plant is idle:
+controllers currently keep active batch state only in memory.
+
+When running a Java scheduler outside Kubernetes, load the same configuration
+before starting it (with the service port forwards below running):
+
+```sh
+set -a
+. ./deploy/config/simulation.env
+set +a
+mvn -f backend/src/scheduling/src/pom.xml compile exec:java -Dexec.args="6"
+# Alternatively add -Dexec.mainClass=StarScheduler.
+```
+
+Schedulers convert simulated hours to real `duration_s` values for mocks. Real
+controllers scale their own process clocks using the same environment variable.
+MQTT heartbeats are sent immediately on the first update, then every **5 simulated
+seconds**, with a **30-simulated-second** silence timeout. To convert either
+duration to real seconds, multiply by `SECONDS_PER_SIM_HOUR / 3600`. At the default
+scale of `1`, these are approximately 1.389 ms and 8.333 ms; at `3600`, they are
+5 and 30 real seconds. Timers use subsecond precision; actual timing depends on
+CPU scheduling and I/O latency. MQTT connection keep-alive and heartbeat payload
+timestamps remain on real time.
 
 ## Access services
 
@@ -58,6 +112,7 @@ kubectl -n beer-factory port-forward service/redis 6379:6379
 ```sh
 kubectl -n beer-factory logs job/kafka-topics
 kubectl -n beer-factory logs deployment/mashing -c machine
+kubectl -n beer-factory logs fermentation-maturation-23 -c machine
 kubectl -n beer-factory exec redis-0 -- redis-cli ping
 kubectl -n beer-factory get events --sort-by=.lastTimestamp
 ```
@@ -70,6 +125,7 @@ For minikube:
 sh deploy/scripts/images.sh build
 sh deploy/scripts/images.sh load-minikube
 kubectl -n beer-factory rollout restart deployment -l app.kubernetes.io/component=machine
+kubectl -n beer-factory rollout restart statefulset/fermentation-maturation
 ```
 
 For k3s:

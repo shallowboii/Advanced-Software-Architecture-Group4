@@ -8,12 +8,12 @@ whirlpooling_result_t whirlpooling_init(whirlpooling_t *whirlpooling,
     return WHIRLPOOLING_INVALID_ARGUMENT;
   }
 
-  *whirlpooling = (whirlpooling_t){.state = WHIRLPOOLING_WAIT,
-                                   .batches = batches,
-                                   .duration_seconds =
-                                       WHIRLPOOLING_DURATION_SECONDS,
-                                   .started_at_seconds = 0,
-                                   .last_time_seconds = 0};
+  *whirlpooling =
+      (whirlpooling_t){.state = WHIRLPOOLING_WAIT,
+                       .batches = batches,
+                       .duration_seconds = WHIRLPOOLING_DURATION_SECONDS,
+                       .started_at_seconds = 0,
+                       .last_time_seconds = 0};
 
   return WHIRLPOOLING_OK;
 }

@@ -8,7 +8,7 @@ THREAD_FLAGS = -pthread
 TEST_STUBS = -Dgetaddrinfo=test_getaddrinfo -Dfreeaddrinfo=test_freeaddrinfo \
 	-Dsocket=test_socket -Dfcntl=test_fcntl -Dconnect=test_connect \
 	-Dpoll=test_poll -Dgetsockopt=test_getsockopt -Dclose=test_close \
-	-Dpthread_mutex_destroy=test_pthread_mutex_destroy
+	-Dpthread_mutex_destroy=test_pthread_mutex_destroy -Dtime=test_time
 
 .PHONY: all test
 
@@ -26,7 +26,7 @@ build/libheartbeat.a: build/heartbeat.o
 build/heartbeat-test.o: heartbeat.c heartbeat.h mqtt.h mqtt_pal.h Makefile | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(THREAD_FLAGS) $(TEST_STUBS) -c heartbeat.c -o $@
 
-build/test_heartbeat.o: tests/test_heartbeat.c heartbeat.h mqtt.h mqtt_pal.h Makefile | build
+build/test_heartbeat.o: tests/test_heartbeat.c heartbeat.h ../simulation_clock.h mqtt.h mqtt_pal.h Makefile | build
 	$(CC) $(CPPFLAGS) -I. $(CFLAGS) $(THREAD_FLAGS) -UNDEBUG -c $< -o $@
 
 build/test-heartbeat: build/heartbeat-test.o build/test_heartbeat.o

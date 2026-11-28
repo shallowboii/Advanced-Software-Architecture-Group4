@@ -52,14 +52,16 @@ public class GreedyScheduler {
 
     static final String BROKERS = env("KAFKA_BROKERS", "localhost:9092");
     static final String CONSUMER_GROUP = "brewery-scheduler-" + java.util.UUID.randomUUID();
-    static final int SECONDS_PER_SIM_HOUR = Integer.parseInt(env("SECONDS_PER_SIM_HOUR", "1")); // 1 sim hour = 1 real second
+    static final int SECONDS_PER_SIM_HOUR = SimulationClock.secondsPerHour();
     static final int WARMUP_S = 5;
-    static final long POLL_TIMEOUT_MS = 100;
+    static final Duration POLL_TIMEOUT = Duration.ofNanos(Math.min(100_000_000L,
+            SimulationClock.realNanosForSimulatedSeconds(5, SECONDS_PER_SIM_HOUR)));
 
     static final String MQTT_URI = env("MQTT_URI", "tcp://localhost:1883");
     static final String MQTT_CLIENT_ID = "brewery-scheduler-hb";
     static final String HEARTBEAT_TOPIC = "heartbeat";
-    static final int HEARTBEAT_TIMEOUT_S = 30;
+    static final long HEARTBEAT_TIMEOUT_NS =
+            SimulationClock.realNanosForSimulatedSeconds(30, SECONDS_PER_SIM_HOUR);
     static final int MAX_HEARTBEATS = 64;
 
     static final String REDIS_HOST = env("REDIS_HOST", "localhost");
@@ -109,9 +111,12 @@ public class GreedyScheduler {
     record Status(String type, String machineType, int machineId, String batchId,
                   String errorCode, String errorReason) {}
 
+    record Heartbeat(byte[] payload, Instant receivedAt, long receivedAtNanos) {}
+
     static class HbEntry {
         String name;
         Instant lastSeen;
+        long lastSeenNanos;
         boolean silent;
     }
 
@@ -129,7 +134,7 @@ public class GreedyScheduler {
     static Instant t0;
 
     static final List<HbEntry> hbTab = new ArrayList<>();
-    static final ConcurrentLinkedQueue<byte[]> hbInbox = new ConcurrentLinkedQueue<>();
+    static final ConcurrentLinkedQueue<Heartbeat> hbInbox = new ConcurrentLinkedQueue<>();
     static MqttClient hbClient;
 
     static String env(String k, String def) {
@@ -217,7 +222,7 @@ public class GreedyScheduler {
                     System.err.println("MQTT: connection lost, heartbeats disabled");
                 }
                 @Override public void messageArrived(String topic, MqttMessage m) {
-                    hbInbox.add(m.getPayload());
+                    hbInbox.add(new Heartbeat(m.getPayload(), Instant.now(), System.nanoTime()));
                 }
                 @Override public void deliveryComplete(IMqttDeliveryToken t) {}
             });
@@ -243,9 +248,9 @@ public class GreedyScheduler {
     }
 
     static void hbPoll() {
-        byte[] p;
-        while ((p = hbInbox.poll()) != null) {
-            String name = parseHeartbeatName(p);
+        Heartbeat heartbeat;
+        while ((heartbeat = hbInbox.poll()) != null) {
+            String name = parseHeartbeatName(heartbeat.payload());
             if (name.isEmpty()) continue;
 
             HbEntry e = null;
@@ -260,17 +265,21 @@ public class GreedyScheduler {
             } else if (e.silent) {
                 log("heartbeat: %s is back", name);
             }
-            e.lastSeen = Instant.now();
+            e.lastSeen = heartbeat.receivedAt();
+            e.lastSeenNanos = heartbeat.receivedAtNanos();
             e.silent = false;
             try { redis.hset("brewery:heartbeat", name, String.valueOf(e.lastSeen.getEpochSecond())); }
             catch (Exception ex) { System.err.println("Redis HSET heartbeat failed: " + ex.getMessage()); }
         }
 
-        Instant now = Instant.now();
+        expireHeartbeats(System.nanoTime());
+    }
+
+    static void expireHeartbeats(long nowNanos) {
         for (HbEntry e : hbTab)
-            if (!e.silent && Duration.between(e.lastSeen, now).toSeconds() > HEARTBEAT_TIMEOUT_S) {
+            if (!e.silent && nowNanos - e.lastSeenNanos >= HEARTBEAT_TIMEOUT_NS) {
                 e.silent = true;
-                err("heartbeat: %s silent for over %d s", e.name, HEARTBEAT_TIMEOUT_S);
+                err("heartbeat: %s silent for at least 30 simulated seconds", e.name);
             }
     }
 
@@ -403,7 +412,7 @@ public class GreedyScheduler {
     }
 
     static void pollKafka(KafkaConsumer<String, byte[]> cons) {
-        for (ConsumerRecord<String, byte[]> r : cons.poll(Duration.ofMillis(POLL_TIMEOUT_MS))) {
+        for (ConsumerRecord<String, byte[]> r : cons.poll(POLL_TIMEOUT)) {
             Status s = parseStatus(r.value());
             if (s != null) onStatus(s);
         }

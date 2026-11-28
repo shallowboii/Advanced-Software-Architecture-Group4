@@ -8,8 +8,10 @@ BINARY = os.path.abspath(sys.argv.pop(1))
 
 
 class ControllerTests(unittest.TestCase):
-    def run_controller(self, *args, scenario="normal", brokers="test-broker:9092"):
-        env = {**os.environ, "CONTROLLER_SCENARIO": scenario}
+    def run_controller(self, *args, scenario="normal", brokers="test-broker:9092",
+                       seconds_per_hour="3600"):
+        env = {**os.environ, "CONTROLLER_SCENARIO": scenario,
+               "SECONDS_PER_SIM_HOUR": seconds_per_hour}
         if brokers is None:
             env.pop("KAFKA_BROKERS", None)
         else:
@@ -50,9 +52,9 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(result.stdout.count("KAFKA 4 B-1\n"), 1)
         self.assertEqual(result.stdout.count("KAFKA 3 B-1\n"), 1)
         self.assertNotIn("B-busy", result.stdout)
-        for tick in [0, 5, 3599, 3605]:
-            self.assertIn(f"SEND {tick} boiling\n", result.stdout)
-        self.assertEqual(result.stdout.count("SEND "), 4)
+        for tick in [0, 5, 3599, 3600, 3605]:
+            self.assertIn(f"SEND {tick} heartbeat\n", result.stdout)
+        self.assertEqual(result.stdout.count("SEND "), 5)
         self.assertNotIn("waiting.", result.stdout.split("SYNC 3599")[0])
         self.assertIn("waiting.", result.stdout.split("SEND 3605")[0])
 
@@ -86,7 +88,23 @@ class ControllerTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn("Boiling started", result.stdout)
                 self.assertNotIn("KAFKA ", result.stdout)
-                self.assertIn("SEND 3605 boiling", result.stdout)
+                self.assertIn("SEND 3605 heartbeat", result.stdout)
+
+    def test_acceleration_scales_heartbeats_with_process_time(self):
+        result = self.run_controller("7", seconds_per_hour="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Boiling complete; waiting.", result.stdout.split("SYNC 1")[0])
+        self.assertEqual(result.stdout.count("SEND "), 7)
+        for tick in [0, 1, 4, 5, 3599, 3600, 3605]:
+            self.assertIn(f"SEND {tick} heartbeat", result.stdout)
+
+    def test_rejects_invalid_timescale_before_connecting(self):
+        for value in ["0", "-1", "1.5", "bad", "2147483648"]:
+            with self.subTest(value=value):
+                result = self.run_controller("7", seconds_per_hour=value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("SECONDS_PER_SIM_HOUR", result.stderr)
+                self.assertNotIn("INIT", result.stdout)
 
 
 if __name__ == "__main__":

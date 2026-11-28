@@ -14,14 +14,12 @@ WORKDIR /app
 COPY machine_commons/ machine_commons/
 ARG MACHINE
 ARG BINARY
-ARG TIME_DIVISOR=1
 COPY ${MACHINE}/ ${MACHINE}/
 WORKDIR /app/${MACHINE}
 
 # The legacy tank tests use an older API; run the current reuse regression.
-RUN echo "Building with TIME_DIVISOR=${TIME_DIVISOR}" \
-    && make test-reuse TIME_DIVISOR=1 \
-    && make all MQTT_C_DIR=/mqtt-c TIME_DIVISOR=${TIME_DIVISOR} \
+RUN make test-reuse \
+    && make all MQTT_C_DIR=/mqtt-c \
     && cp build/${BINARY} /machine
 
 FROM debian:bookworm-slim
