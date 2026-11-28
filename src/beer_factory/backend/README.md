@@ -18,7 +18,7 @@ docker build -f backend/Dockerfile -t beer-factory/backend:dev .
 
 The build runs all backend tests, including the C/Java heartbeat compatibility
 test. The runtime image contains Java 17, the application classes and runtime
-dependencies. It starts `GreedyScheduler` with six batches by default, running
+dependencies. It starts `GreedyScheduler` with 48 batches by default, running
 as a non-root user.
 
 Run it on the Docker network containing your brokers. For a network named
@@ -40,8 +40,11 @@ Kafka's advertised broker address must also be reachable there. The existing
 Redis, MQTT credential and simulation-time environment variables still apply.
 
 `deploy/scripts/images.sh` also builds, loads into Minikube, and exports the
-backend image alongside the six controller images. Starting the backend in
-Kubernetes requires a scheduler Job manifest.
+backend image alongside the six controller images. `kubectl apply -k deploy`
+starts the scheduler in a plain backend Pod. Choose the scheduler class and batch
+count through `args` in `deploy/backend.yaml` (default: `GreedyScheduler 48`).
+The Pod finishes after that run and is not restarted automatically. See the
+deployment README for recreating it to start another run.
 
 ## Mock machines
 

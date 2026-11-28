@@ -10,6 +10,7 @@ resources:
   - kafka-topics.yaml
   - machines.yaml
   - tanks.yaml
+  - backend.yaml
 
 labels:
   - pairs:
@@ -32,6 +33,10 @@ configMapGenerator:
       - config/topics.txt
       - scripts/create-topics.sh
       - scripts/wait-for-topics.sh
+  - name: backend-bootstrap
+    files:
+      - scripts/wait-for-topics.sh
+      - scripts/wait-for-machines.sh
 
 secretGenerator:
   - name: messaging-credentials

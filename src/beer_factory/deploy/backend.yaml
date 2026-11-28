@@ -1,0 +1,83 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: backend
+  labels:
+    app.kubernetes.io/name: backend
+    app.kubernetes.io/component: backend
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  initContainers:
+    - name: wait-for-brokers
+      image: busybox:1.37.0
+      command:
+        - /bin/sh
+        - -ec
+        - |
+          until nc -z -w 2 rabbitmq 1883 && nc -z -w 2 redis 6379; do
+            echo "Waiting for RabbitMQ and Redis..."
+            sleep 2
+          done
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 100m
+          memory: 32Mi
+    - name: wait-for-machines
+      image: apache/kafka:4.4.0
+      command:
+        - /bin/sh
+        - -ec
+        - |
+          sh /bootstrap/wait-for-topics.sh
+          exec sh /bootstrap/wait-for-machines.sh
+      env:
+        - name: KAFKA_HEAP_OPTS
+          value: -Xms32m -Xmx128m
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          cpu: "1"
+          memory: 384Mi
+      volumeMounts:
+        - name: bootstrap
+          mountPath: /bootstrap
+          readOnly: true
+  containers:
+    - name: backend
+      image: docker.io/beer-factory/backend:dev
+      imagePullPolicy: IfNotPresent
+      # Choose GreedyScheduler or StarScheduler, followed by the batch count.
+      args: ["StarScheduler", "48"]
+      envFrom:
+        - configMapRef:
+            name: machine-config
+      env:
+        - name: MQTT_URI
+          value: tcp://$(MQTT_HOST):$(MQTT_PORT)
+        - name: MQTT_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: messaging-credentials
+              key: username
+        - name: MQTT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: messaging-credentials
+              key: password
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: "1"
+          memory: 512Mi
+  volumes:
+    - name: bootstrap
+      configMap:
+        name: backend-bootstrap

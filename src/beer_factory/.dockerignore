@@ -3,6 +3,7 @@
 
 # Local build output (on Windows these are .exe files that won't run in Linux)
 **/build/
+**/target/
 
 # macOS junk
 **/.DS_Store

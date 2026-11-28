@@ -41,7 +41,7 @@ into both Java heartbeat decoders, covering all 29 deployed controllers and a
 maximum-length name. Run them from `src/beer_factory` with:
 
 ```sh
-mvn -f backend/src/scheduling/src/pom.xml test
+mvn -f backend/pom.xml test
 ```
 
 These tests need `make` and a C11 compiler with pthread support, but no brokers
