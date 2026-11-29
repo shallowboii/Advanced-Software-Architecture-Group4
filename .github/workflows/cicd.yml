@@ -1,6 +1,5 @@
 name: CI/CD Workflow
 
-  # Workflow triggers
 on:
   push:
     branches:
@@ -11,122 +10,94 @@ on:
       - main
       - master
 
-  # Environment Variables
+# A newer push to the same branch cancels the run it supersedes.
+concurrency:
+  group: cicd-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
-  PACKAGE_REGISTRY_TO_USE: thmork
-  DOCKER_IMAGE_NAME: lowercase-name-dockerimage
-  PROJECT_NAME: ProjectName
-  GROUP_NUMBER: GroupNumber #I.e  Group02
+  FACTORY_DIR: src/beer_factory
 
 jobs:
-  # Create artifact of repository source code to use for consistensy accross all jobs
-  clone-repository:
+  # Unit tests for the shared C libraries. None of them need a running broker.
+  # Machine and backend tests run inside the image builds below.
+  test-commons:
     runs-on: ubuntu-latest
     permissions:
-      packages: write
-      contents: read 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4.0.0
-      - name: Upload Repository artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: repository-artifacts
-          path: .
-
-  # Perform linting and/or other static code analysis
-  code-analysis:
-    runs-on: ubuntu-latest
-    needs: clone-repository
-    permissions:
-      contents: read 
-    # Allow continuation of pipeline if linting fails
-    continue-on-error: true
-    steps:
-      - name: Download repository artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: repository-artifacts
-          path: .
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y 
-          echo "install your-linting-dependencies"
-      - name: Run Linter / Other Code Analysis tool
-        run: echo "running linter"
-  
-  # Job for compiling applicaitons and uploading as an artifact
-  build-application:
-    runs-on: ubuntu-latest
-    needs: clone-repository
-    steps:
-      - name: Download repository artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: repository-artifacts
-          path: .
-      # Your logic for building the applicaiton, language dependent
-      - name: Build application
-        run:  echo "build app"
-      # Upload compiled artifact
-      - name: Upload Build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-artifact
-          path: ./src # Replace with path to your compiled artifact
-  
-  # Job for testing the application i.e 
-  test-application:
-    runs-on: ubuntu-latest
-    needs: [build-application,code-analysis]
-    # Allow pipeline to continue on error
-    continue-on-error: true
-    steps:
-      # Download build artifact and use for applicaiton tests
-      - name: Download build artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: build-artifact
-          path: ./build
-      - name: Test application
-        run: echo "test"
-
-  build-push-docker-image:
-    runs-on: ubuntu-latest
-    needs: [test-application]
-    permissions:
-      packages: write
       contents: read
     steps:
-      - name: Download repository artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: repository-artifacts
-          path: .
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install librdkafka
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librdkafka-dev
+      - name: Simulation clock tests
+        run: make -C "$FACTORY_DIR/machine_commons" test
+      - name: Kafka wrapper tests
+        run: make -C "$FACTORY_DIR/machine_commons/machine_kafka" test
+      - name: MQTT heartbeat tests
+        run: make -C "$FACTORY_DIR/machine_commons/machine_mqtt" test
+
+  # Render the Kustomize deployment and check it against the Kubernetes schemas.
+  validate-manifests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Render manifests
+        run: kubectl kustomize "$FACTORY_DIR/deploy" > rendered.yaml
+      - name: Validate manifests
+        run: docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary < rendered.yaml
+
+  # Build every image deployed to Kubernetes. Each Dockerfile runs that
+  # component's tests before compiling, so a failing test fails its build.
+  # Images are pushed to GitHub Packages only on pushes, not pull requests.
+  build-push-images:
+    runs-on: ubuntu-latest
+    needs: [test-commons, validate-manifests]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        component:
+          - mashing
+          - lautering
+          - boiling
+          - whirlpooling
+          - filtering
+          - fermentation_maturation
+          - backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set image name
+        id: image
+        env:
+          COMPONENT: ${{ matrix.component }}
+        # Registry names must be lowercase and these use hyphens, matching deploy/.
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/beer-factory-${COMPONENT//_/-}" >> "$GITHUB_OUTPUT"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
       - name: Login to GitHub Package Registry
-        uses: docker/login-action@v2
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
         with:
-          # Authenticate with GitHub Container Registry, could be changed to use DockerHub
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Transform github.actor to lowercase
-      - name: Transform username to lowercase
-        run: echo "OWNER_LOWER=$(echo ${{ github.repository_owner }} | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
-      # Building and pushing application image go to: GitHub -> Profile -> Packages 
-      - name: Build & Push image
-        uses: docker/build-push-action@v3
+      - name: Build, test and push image
+        uses: docker/build-push-action@v6
         with:
-          context: . #Path to your dockerfile
-          push: true
-          tags: ghcr.io/${{ env.OWNER_LOWER }}/${{ env.DOCKER_IMAGE_NAME }}:1.0-${{ github.sha }},ghcr.io/${{ env.OWNER_LOWER }}/${{ env.DOCKER_IMAGE_NAME }}:latest
-
-  # Job for deploying the application, could be the logic for deploying to your VM  
-  deploy-application:
-    runs-on: ubuntu-latest
-    needs: [build-push-docker-image]
-    continue-on-error: true
-    steps:
-      - name: Logic for deploying application
-        run: echo "deploy app"
+          context: ${{ env.FACTORY_DIR }}
+          file: ${{ env.FACTORY_DIR }}/${{ matrix.component }}/Dockerfile
+          push: ${{ github.event_name == 'push' }}
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ github.sha }}
+            ${{ steps.image.outputs.name }}:latest
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
