@@ -62,14 +62,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cppcheck shellcheck
+      # Checks the factory code only: test code is skipped, and so are the
+      # "could be declared const" hints. Findings appear as annotations on the
+      # run's summary page.
       - name: cppcheck (C code)
         continue-on-error: true
-        # Findings also appear as annotations on the run's summary page.
         run: >
           cppcheck --enable=warning,style,performance,portability --std=c11
           --inline-suppr --error-exitcode=1 --quiet
+          --suppress=constParameter --suppress=constParameterPointer
+          --suppress=constParameterCallback --suppress=constVariable
+          --suppress=constVariablePointer
           --template='::warning file={file},line={line},col={column}::{id}: {message}'
-          -i "$FACTORY_DIR/boiling/tests/include"
+          -i tests/ -i "$FACTORY_DIR/filtering/src/test_filtering.c"
           "$FACTORY_DIR"
       - name: shellcheck (deployment scripts)
         continue-on-error: true

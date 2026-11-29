@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 image_prefix=${IMAGE_PREFIX:-docker.io/beer-factory}
 image_tag=${IMAGE_TAG:-dev}
 minikube_profile=${MINIKUBE_PROFILE:-beer-factory}
