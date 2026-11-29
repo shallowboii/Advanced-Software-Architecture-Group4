@@ -19,8 +19,9 @@ _Static_assert(sizeof(machine_heartbeat_t) == HEARTBEAT_PAYLOAD_SIZE,
 // It will form the machine id, like -> "%MACHINE_PREFIX%-%MACHINE_IDX%"
 // Reinitialization closes an existing heartbeat connection first.
 enum MQTTErrors *heartbeat_init(char *machine_prefix, int machine_idx);
-/* Pass simulated monotonic seconds from simulation_clock_seconds(). The first
- * update publishes immediately, then every 5 simulated seconds. */
+/* Pass real monotonic seconds (CLOCK_MONOTONIC tv_sec), not simulated time.
+ * The first update publishes immediately, then every 5 seconds, at any
+ * SECONDS_PER_SIM_HOUR. */
 enum MQTTErrors *heartbeat_update(const char *topic, uint64_t now_s);
 enum MQTTErrors *heartbeat_sync(void);
 /* Safe before init, after failed init, and when called more than once. */

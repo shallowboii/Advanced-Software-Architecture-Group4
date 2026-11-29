@@ -36,9 +36,9 @@ def read_packet(connection):
 def run(binary, machine="boiling", disconnect=False):
     expected_id = (machine.upper() + "-7").encode()
     expected_topic = b"heartbeat"
-    # Keep the protocol test short and independent of the caller's timescale.
-    seconds_per_hour = 3600
-    heartbeat_interval = 5 * seconds_per_hour / 3600
+    # Run at the fastest simulation speed: heartbeats must still be 5 real seconds apart.
+    seconds_per_hour = 1
+    heartbeat_interval = 5
     with socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", 1883))
@@ -87,9 +87,9 @@ def run(binary, machine="boiling", disconnect=False):
                     connection.shutdown(socket.SHUT_RDWR)
                 else:
                     for before, after in zip(arrivals, arrivals[1:]):
-                        # Simulated seconds are rounded down; the first interval
-                        # can be up to one simulated second shorter.
-                        assert heartbeat_interval - seconds_per_hour / 3600 <= after - before <= heartbeat_interval + 2
+                        # Whole real seconds are compared, so the first interval
+                        # can be up to one second shorter.
+                        assert heartbeat_interval - 1 <= after - before <= heartbeat_interval + 2
                     process.send_signal(signal.SIGTERM)
 
             if disconnect:

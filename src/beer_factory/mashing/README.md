@@ -41,9 +41,9 @@ Stop, flush, and start parameters are not handled, as in the other controllers.
 It prints `Mashing started`, then `done_mashing` at completion and stays running
 in `Wait`. With a broker available at
 `localhost:1883`, machine `0` connects as `MASHING-0` and sends heartbeats on the
-`heartbeat` topic every 5 simulated seconds, including after completion, with an
-immediate first heartbeat. The real interval is `5 * SECONDS_PER_SIM_HOUR / 3600`
-seconds; scheduler silence detection uses 30 simulated seconds.
+`heartbeat` topic every 5 real seconds, including after completion, with an
+immediate first heartbeat. Scheduler silence detection uses 30 real seconds.
+Neither depends on `SECONDS_PER_SIM_HOUR`.
 The default Kafka and MQTT connections match `../docker-compose.yml`, including
 RabbitMQ's `admin` / `admin123` credentials. See the
 [shared connection settings](../machine_commons/machine_mqtt/README.md) for

@@ -90,13 +90,17 @@ class ControllerTests(unittest.TestCase):
                 self.assertNotIn("KAFKA ", result.stdout)
                 self.assertIn("SEND 3605 heartbeat", result.stdout)
 
-    def test_acceleration_scales_heartbeats_with_process_time(self):
+    def test_acceleration_speeds_up_the_process_but_not_heartbeats(self):
         result = self.run_controller("7", seconds_per_hour="1")
         self.assertEqual(result.returncode, 0, result.stderr)
+        # Boiling runs on simulated time, so it finishes within the first real second...
         self.assertIn("Boiling complete; waiting.", result.stdout.split("SYNC 1")[0])
-        self.assertEqual(result.stdout.count("SEND "), 7)
-        for tick in [0, 1, 4, 5, 3599, 3600, 3605]:
+        # ...but heartbeats stay every 5 real seconds, exactly as at real-time speed.
+        self.assertEqual(result.stdout.count("SEND "), 5)
+        for tick in [0, 5, 3599, 3600, 3605]:
             self.assertIn(f"SEND {tick} heartbeat", result.stdout)
+        for tick in [1, 4]:
+            self.assertNotIn(f"SEND {tick} heartbeat", result.stdout)
 
     def test_rejects_invalid_timescale_before_connecting(self):
         for value in ["0", "-1", "1.5", "bad", "2147483648"]:

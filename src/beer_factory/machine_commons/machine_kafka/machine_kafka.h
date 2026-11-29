@@ -30,7 +30,7 @@
 
 #define KAFKA_ERROR_TEXT_LEN   512    /* room for a librdkafka error message */
 #define KAFKA_KEY_LEN          16     /* machine id written as text */
-#define KAFKA_POLL_TIMEOUT_MS  1      /* allow sub-2ms heartbeat intervals */
+#define KAFKA_POLL_TIMEOUT_MS  1      /* keep controller loops fast for accelerated time */
 #define KAFKA_FLUSH_TIMEOUT_MS 10000  /* how long close waits for sending */
 
 /* What a message is about */
