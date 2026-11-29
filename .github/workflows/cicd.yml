@@ -1,3 +1,8 @@
+# CI/CD for the beer factory. What each job does, and how to run the same
+# checks locally, is described in the "CI/CD Workflow" section of README.md.
+#
+#   clone-repository ─┬─ code-analysis ─────┐
+#                     └─ build-application ─┴─ test-application ─ build-push-docker-image ─ deploy-application
 name: CI/CD Workflow
 
 on:
@@ -9,95 +14,243 @@ on:
     branches:
       - main
       - master
+  # Adds a "Run workflow" button to the Actions tab.
+  workflow_dispatch:
 
-# A newer push to the same branch cancels the run it supersedes.
+# A newer run for the same branch cancels the one it supersedes.
 concurrency:
   group: cicd-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   FACTORY_DIR: src/beer_factory
+  IMAGE_REGISTRY: ghcr.io/shallowboii
+  MQTT_C_VERSION: v1.1.7
 
 jobs:
-  # Unit tests for the shared C libraries. None of them need a running broker.
-  # Machine and backend tests run inside the image builds below.
-  test-commons:
+  # Create artifact of repository source code to use for consistency across all jobs
+  clone-repository:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Install librdkafka
+      - name: Upload repository artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-artifacts
+          # Keep dotfiles such as .dockerignore and .github, but not the git history.
+          include-hidden-files: true
+          path: |
+            .
+            !.git
+
+  # Static analysis. A finding marks its step as failed but never stops the pipeline.
+  code-analysis:
+    runs-on: ubuntu-latest
+    needs: clone-repository
+    permissions:
+      contents: read
+    steps:
+      - name: Download repository artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: repository-artifacts
+          path: .
+      - name: Install analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cppcheck shellcheck
+      - name: cppcheck (C code)
+        continue-on-error: true
+        # Findings also appear as annotations on the run's summary page.
+        run: >
+          cppcheck --enable=warning,style,performance,portability --std=c11
+          --inline-suppr --error-exitcode=1 --quiet
+          --template='::warning file={file},line={line},col={column}::{id}: {message}'
+          -i "$FACTORY_DIR/boiling/tests/include"
+          "$FACTORY_DIR"
+      - name: shellcheck (deployment scripts)
+        continue-on-error: true
+        run: shellcheck -f gcc "$FACTORY_DIR"/deploy/scripts/*.sh
+      - name: kubeconform (Kubernetes manifests)
+        continue-on-error: true
+        run: |
+          kubectl kustomize "$FACTORY_DIR/deploy" > rendered.yaml
+          docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary < rendered.yaml
+
+  # Compile the six machine controllers and the backend, and upload them as an artifact.
+  build-application:
+    runs-on: ubuntu-latest
+    needs: clone-repository
+    permissions:
+      contents: read
+    steps:
+      - name: Download repository artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: repository-artifacts
+          path: .
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends librdkafka-dev
-      - name: Simulation clock tests
-        run: make -C "$FACTORY_DIR/machine_commons" test
-      - name: Kafka wrapper tests
-        run: make -C "$FACTORY_DIR/machine_commons/machine_kafka" test
-      - name: MQTT heartbeat tests
-        run: make -C "$FACTORY_DIR/machine_commons/machine_mqtt" test
+          git clone --quiet --depth 1 --branch "$MQTT_C_VERSION" \
+            https://github.com/LiamBindle/MQTT-C.git "$RUNNER_TEMP/mqtt-c"
+      - name: Build machine controllers
+        run: |
+          for machine in mashing lautering boiling whirlpooling filtering fermentation_maturation; do
+            make -C "$FACTORY_DIR/$machine" all MQTT_C_DIR="$RUNNER_TEMP/mqtt-c"
+          done
+      - name: Build backend
+        run: mvn -B -ntp -f "$FACTORY_DIR/backend/pom.xml" package -DskipTests
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-artifact
+          if-no-files-found: error
+          path: |
+            ${{ env.FACTORY_DIR }}/mashing/build/mashing
+            ${{ env.FACTORY_DIR }}/lautering/build/lautering
+            ${{ env.FACTORY_DIR }}/boiling/build/boiling-mqtt
+            ${{ env.FACTORY_DIR }}/whirlpooling/build/whirlpooling
+            ${{ env.FACTORY_DIR }}/filtering/build/filtering
+            ${{ env.FACTORY_DIR }}/fermentation_maturation/build/tank-mqtt
+            ${{ env.FACTORY_DIR }}/backend/target/*.jar
 
-  # Render the Kustomize deployment and check it against the Kubernetes schemas.
-  validate-manifests:
+  # Run all unit tests. None of them need a broker; each suite builds its own test binaries.
+  test-application:
     runs-on: ubuntu-latest
+    needs: [build-application, code-analysis]
     permissions:
       contents: read
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Render manifests
-        run: kubectl kustomize "$FACTORY_DIR/deploy" > rendered.yaml
-      - name: Validate manifests
-        run: docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary < rendered.yaml
+      - name: Download repository artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: repository-artifacts
+          path: .
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librdkafka-dev
+      - name: Shared library tests
+        run: |
+          make -C "$FACTORY_DIR/machine_commons" test
+          make -C "$FACTORY_DIR/machine_commons/machine_kafka" test
+          make -C "$FACTORY_DIR/machine_commons/machine_mqtt" test
+      - name: Machine controller tests
+        run: |
+          for machine in mashing lautering boiling whirlpooling filtering; do
+            make -C "$FACTORY_DIR/$machine" test
+          done
+          # The legacy tank tests use an older API; the Dockerfile runs this same suite.
+          make -C "$FACTORY_DIR/fermentation_maturation" test-reuse
+      - name: Backend tests
+        run: mvn -B -ntp -f "$FACTORY_DIR/backend/pom.xml" test
 
-  # Build every image deployed to Kubernetes. Each Dockerfile runs that
-  # component's tests before compiling, so a failing test fails its build.
-  # Images are pushed to GitHub Packages only on pushes, not pull requests.
-  build-push-images:
+  # Build the seven images that Kubernetes deploys. Pull requests only build
+  # them; other runs also push them to GitHub Packages.
+  build-push-docker-image:
     runs-on: ubuntu-latest
-    needs: [test-commons, validate-manifests]
+    needs: test-application
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
-        component:
-          - mashing
-          - lautering
-          - boiling
-          - whirlpooling
-          - filtering
-          - fermentation_maturation
-          - backend
+        include:
+          - { folder: mashing, image: mashing }
+          - { folder: lautering, image: lautering }
+          - { folder: boiling, image: boiling }
+          - { folder: whirlpooling, image: whirlpooling }
+          - { folder: filtering, image: filtering }
+          - { folder: fermentation_maturation, image: fermentation-maturation }
+          - { folder: backend, image: backend }
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set image name
-        id: image
-        env:
-          COMPONENT: ${{ matrix.component }}
-        # Registry names must be lowercase and these use hyphens, matching deploy/.
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/beer-factory-${COMPONENT//_/-}" >> "$GITHUB_OUTPUT"
+      - name: Download repository artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: repository-artifacts
+          path: .
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Login to GitHub Package Registry
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build, test and push image
+      - name: Build & push image
         uses: docker/build-push-action@v6
         with:
           context: ${{ env.FACTORY_DIR }}
-          file: ${{ env.FACTORY_DIR }}/${{ matrix.component }}/Dockerfile
-          push: ${{ github.event_name == 'push' }}
+          file: ${{ env.FACTORY_DIR }}/${{ matrix.folder }}/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          # Every image is tagged with its commit; only master also moves "latest".
           tags: |
-            ${{ steps.image.outputs.name }}:${{ github.sha }}
-            ${{ steps.image.outputs.name }}:latest
-          cache-from: type=gha,scope=${{ matrix.component }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+            ${{ env.IMAGE_REGISTRY }}/beer-factory-${{ matrix.image }}:${{ github.sha }}
+            ${{ github.ref == 'refs/heads/master' && format('{0}/beer-factory-{1}:latest', env.IMAGE_REGISTRY, matrix.image) || '' }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  # Smoke test: start a throwaway Kubernetes cluster, deploy the images from
+  # this commit, and check that a short production run completes.
+  deploy-application:
+    runs-on: ubuntu-latest
+    needs: build-push-docker-image
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Download repository artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: repository-artifacts
+          path: .
+      - name: Create Kubernetes cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: beer-factory
+      - name: Login to GitHub Package Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The manifests use the local image names that deploy/scripts/images.sh
+      # creates, so each pushed image is renamed to that before loading it.
+      - name: Load images into the cluster
+        run: |
+          for image in mashing lautering boiling whirlpooling filtering fermentation-maturation backend; do
+            docker pull "$IMAGE_REGISTRY/beer-factory-$image:$GITHUB_SHA"
+            docker tag "$IMAGE_REGISTRY/beer-factory-$image:$GITHUB_SHA" "docker.io/beer-factory/$image:dev"
+            kind load docker-image "docker.io/beer-factory/$image:dev" --name beer-factory
+          done
+      - name: Deploy the factory (2 batches)
+        run: kubectl apply -k .github/smoke-test
+      # Covers startup and the run. A failed run shows up as a timeout.
+      - name: Wait for the production run to finish
+        run: kubectl -n beer-factory wait pod/backend --for=jsonpath='{.status.phase}'=Succeeded --timeout=25m
+      - name: Show pods and scheduler logs
+        if: always()
+        run: |
+          kubectl -n beer-factory get pods
+          kubectl -n beer-factory logs pod/backend -c backend --tail=100
