@@ -552,8 +552,12 @@ public class GreedyScheduler {
         int nfailed = 0;
         for (boolean f : failed) if (f) nfailed++;
 
+        int makespan = simHour();
+
         System.out.printf("%nPlanned makespan: %d hours, actual: %d hours, failed batches: %d%n",
-                plannedMakespan, simHour(), nfailed);
+                plannedMakespan, makespan, nfailed);
+
+        System.out.printf("MAKESPAN,greedy,%d,%d,%d%n", n, makespan, nfailed);
 
         hbStop();
         cons.close();

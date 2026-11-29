@@ -34,7 +34,7 @@ else:
 
 
 def run_one(sched, n):
-    cmd = ["mvn", "-q", "compile", "exec:java",
+    cmd = ["mvn", "-f", "backend/pom.xml", "-q", "compile", "exec:java",
            f"-Dexec.mainClass={MAIN_CLASS[sched]}", f"-Dexec.args={n}"]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S)

@@ -556,8 +556,12 @@ public class StarScheduler {
         int nfailed = 0;
         for (int b = 0; b < started; b++) if (failed[b]) nfailed++;
 
+        int makespan = simHour();
+
         System.out.printf("%nActual: %d hours, batches started: %d, failed batches: %d%n",
-                simHour(), started, nfailed);
+                makespan, started, nfailed);
+
+        System.out.printf("MAKESPAN,star,%d,%d,%d%n", n, makespan, nfailed);
 
         hbStop();
         cons.close();
