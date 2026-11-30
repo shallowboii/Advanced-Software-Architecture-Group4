@@ -71,8 +71,11 @@ class HeartbeatCompatibilityTest {
         assertTrue(StarScheduler.POLL_TIMEOUT.toNanos() < StarScheduler.HEARTBEAT_TIMEOUT_NS);
     }
 
-    @Test void bothSchedulersExpireAtExactlyThirtySimulatedSeconds() {
-        long now = 1_000_000_000L;
+    @Test void bothSchedulersExpireAtExactlyThirtyRealSeconds() {
+        // Heartbeats run on real time, so the timeout ignores SECONDS_PER_SIM_HOUR.
+        assertEquals(30_000_000_000L, GreedyScheduler.HEARTBEAT_TIMEOUT_NS);
+        assertEquals(30_000_000_000L, StarScheduler.HEARTBEAT_TIMEOUT_NS);
+        long now = 100_000_000_000L;
         GreedyScheduler.HbEntry greedyHealthy = new GreedyScheduler.HbEntry();
         greedyHealthy.name = "BOILING-0";
         greedyHealthy.lastSeenNanos = now - GreedyScheduler.HEARTBEAT_TIMEOUT_NS + 1;

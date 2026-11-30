@@ -18,7 +18,9 @@
 
 #define SENDBUFSZ 2048
 #define RECVBUFSZ 2048
-#define HEARTBEAT_INTERVAL_SIM_SECONDS 5
+/* Real seconds. A heartbeat says the process is alive, which does not depend
+ * on SECONDS_PER_SIM_HOUR. */
+#define HEARTBEAT_INTERVAL_SECONDS 5
 
 int mqtt_fd = -1;
 static int mqtt_initialized;
@@ -199,11 +201,11 @@ enum MQTTErrors *heartbeat_update(const char *topic, uint64_t now_s) {
     if (!heartbeat_sent || now_s >= next_heartbeat_s) {
       heartbeat_send(topic);
       if (!heartbeat_sent)
-        next_heartbeat_s = now_s + HEARTBEAT_INTERVAL_SIM_SECONDS;
+        next_heartbeat_s = now_s + HEARTBEAT_INTERVAL_SECONDS;
       else
         /* Keep the five-second schedule after delays without catch-up bursts. */
         next_heartbeat_s += ((now_s - next_heartbeat_s) /
-            HEARTBEAT_INTERVAL_SIM_SECONDS + 1) * HEARTBEAT_INTERVAL_SIM_SECONDS;
+            HEARTBEAT_INTERVAL_SECONDS + 1) * HEARTBEAT_INTERVAL_SECONDS;
       heartbeat_sent = 1;
     }
 

@@ -27,7 +27,7 @@ static inline int simulation_clock_init(unsigned int *seconds_per_hour) {
 }
 
 /* Keep fractional real seconds until after scaling, without floating point.
- * Both process controllers and MQTT heartbeat timers use simulated seconds. */
+ * Process controllers use simulated seconds; MQTT heartbeats use real seconds. */
 static inline uint64_t simulation_clock_seconds(const struct timespec *now,
                                                 unsigned int seconds_per_hour) {
   const uint64_t nanos_per_second = 1000000000;

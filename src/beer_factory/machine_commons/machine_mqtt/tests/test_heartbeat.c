@@ -1,5 +1,4 @@
 #include "heartbeat.h"
-#include "../../simulation_clock.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -13,6 +12,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Only the test build of heartbeat.c redirects network calls to these doubles. */
@@ -339,41 +339,27 @@ static void test_invalid_names(void) {
   check_cleanup_is_noop();
 }
 
-static void update_at_real_ns(uint64_t real_ns, unsigned int seconds_per_hour) {
-  struct timespec now = {.tv_sec = (time_t)(real_ns / 1000000000),
-                         .tv_nsec = (long)(real_ns % 1000000000)};
-  heartbeat_update(HEARTBEAT_TOPIC, simulation_clock_seconds(&now, seconds_per_hour));
-}
-
-static void test_scaled_intervals(void) {
-  const unsigned int intervals[] = {1, 60, 3600, 2147483647};
-  for (unsigned int i = 0; i < sizeof(intervals) / sizeof(intervals[0]); i++) {
+/* Heartbeats take real seconds, so the simulation speed must not change them. */
+static void test_interval_is_five_real_seconds_at_any_speed(void) {
+  const char *speeds[] = {"1", "60", "3600", "2147483647"};
+  for (unsigned int i = 0; i < sizeof(speeds) / sizeof(speeds[0]); i++) {
     reset();
-    char setting[16];
-    snprintf(setting, sizeof(setting), "%u", intervals[i]);
-    assert(setenv("SECONDS_PER_SIM_HOUR", setting, 1) == 0);
-    unsigned int seconds_per_hour;
-    assert(simulation_clock_init(&seconds_per_hour));
+    assert(setenv("SECONDS_PER_SIM_HOUR", speeds[i], 1) == 0);
     assert(*heartbeat_init("BOILING", 7) == MQTT_OK);
-    uint64_t numerator = 5ULL * seconds_per_hour;
-    uint64_t interval_ns = (numerator / 3600) * 1000000000 +
-        ((numerator % 3600) * 1000000000 + 3599) / 3600;
-    update_at_real_ns(0, seconds_per_hour);
-    assert(publish_calls == 1); /* Announce immediately even with a slow clock. */
-    update_at_real_ns(interval_ns - 1, seconds_per_hour);
-    assert(publish_calls == 1 && sync_calls == 2);
-    update_at_real_ns(interval_ns, seconds_per_hour);
+    heartbeat_update(HEARTBEAT_TOPIC, 0);
+    assert(publish_calls == 1); /* Announce immediately. */
+    heartbeat_update(HEARTBEAT_TOPIC, 4);
+    assert(publish_calls == 1);
+    heartbeat_update(HEARTBEAT_TOPIC, 5);
     assert(publish_calls == 2);
-    update_at_real_ns(interval_ns, seconds_per_hour);
+    heartbeat_update(HEARTBEAT_TOPIC, 9);
     assert(publish_calls == 2);
-    update_at_real_ns(2 * interval_ns, seconds_per_hour);
-    assert(publish_calls == 3);
-    update_at_real_ns(2 * interval_ns - 1, seconds_per_hour);
-    assert(publish_calls == 3 && sync_calls == 6);
+    heartbeat_update(HEARTBEAT_TOPIC, 10);
+    assert(publish_calls == 3 && sync_calls == 5);
     heartbeat_destroy();
     check_cleanup_is_noop();
   }
-
+  assert(unsetenv("SECONDS_PER_SIM_HOUR") == 0);
 }
 
 static void test_delays_do_not_shift_the_five_second_schedule(void) {
@@ -427,7 +413,7 @@ int main(int argc, char **argv) {
   check_cleanup_is_noop();
   test_initialization_failures();
   test_invalid_names();
-  test_scaled_intervals();
+  test_interval_is_five_real_seconds_at_any_speed();
   test_delays_do_not_shift_the_five_second_schedule();
   test_identity_and_timing("BOILING", "BOILING-7", HEARTBEAT_TOPIC);
   test_identity_and_timing("FERMENTATION_MATURATION",

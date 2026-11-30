@@ -60,8 +60,9 @@ public class StarScheduler {
     static final String MQTT_URI = env("MQTT_URI", "tcp://localhost:1883");
     static final String MQTT_CLIENT_ID = "brewery-scheduler-hb";
     static final String HEARTBEAT_TOPIC = "heartbeat";
+    // Real time: machines send a heartbeat every 5 real seconds at any simulation speed.
     static final long HEARTBEAT_TIMEOUT_NS =
-            SimulationClock.realNanosForSimulatedSeconds(30, SECONDS_PER_SIM_HOUR);
+            java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
     static final int MAX_HEARTBEATS = 64;
 
     static final String REDIS_HOST = env("REDIS_HOST", "localhost");
@@ -283,7 +284,7 @@ public class StarScheduler {
         for (HbEntry e : hbTab)
             if (!e.silent && nowNanos - e.lastSeenNanos >= HEARTBEAT_TIMEOUT_NS) {
                 e.silent = true;
-                err("heartbeat: %s silent for at least 30 simulated seconds", e.name);
+                err("heartbeat: %s silent for at least 30 seconds", e.name);
             }
     }
 

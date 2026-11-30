@@ -41,16 +41,59 @@ Below is the detailed overview of the repository structure:
 This folder contains template workflows designed for CI/CD processes and for generating the final submission artifacts.
 
 ### CI/CD Workflow
-The CI/CD workflow is split into several jobs:
+The CI/CD workflow ([.github/workflows/cicd.yml](.github/workflows/cicd.yml)) builds, tests and deploys the beer factory in `src/beer_factory`. It keeps the template's six jobs:
 
 ![cicdworkflow](images/cicdworkflow.png)
 
-- **Clone repository**: Clones the repository, creates an artifact from it, and then uploads this artifact, ensuring consistency across all jobs.
-- **Code analysis**: Utilize this job for linting or any other static code analysis tools you'd like to incorporate.
-- **Build application**: Compile the source code. After compiling, the artifact is uploaded for easy accessibility, aiding in debugging and local testing.
-- **Test application**: Run tests that require the code to be compiled. This step downloads the compiled artifact created in the previous step.
-- **Build and push image**: Builds an image using a specified `DockerFile` and pushes the image to the GitHub container registry specific to the repository owner.
-- **Deploy application**: Can be used to deploy the image(s) generated during the workflow onto your virtual machines.
+| Job | What it does | Can fail the pipeline? |
+| --- | --- | --- |
+| **Clone repository** | Checks out the commit and uploads it as an artifact, so every job works on the same files. | Yes |
+| **Code analysis** | Runs cppcheck on the C code, shellcheck on `deploy/scripts`, and kubeconform on the rendered Kubernetes manifests. Findings appear as warnings on the run's summary page. | No |
+| **Build application** | Compiles the six machine controllers and the backend jar, and uploads them as `build-artifact`. | Yes |
+| **Test application** | Runs every unit test: the shared C libraries, all machine controllers and the backend's `mvn test`. No brokers are needed. | Yes |
+| **Build and push image** | Builds the seven Docker images in parallel. Each Dockerfile runs its component's tests again before compiling. | Yes |
+| **Deploy application** | Smoke test: deploys the images to a throwaway Kubernetes cluster and checks that a 2-batch production run completes. | Yes |
+
+#### When it runs
+
+| Event | Jobs that run | Images pushed |
+| --- | --- | --- |
+| Pull request into `master` | The first five; no deployment | None, only built |
+| Push to `master` (e.g. a merged pull request) | All six | `:<commit SHA>` and `:latest` |
+| **Run workflow** button in the Actions tab | All six | `:<commit SHA>` |
+
+Images are published as `ghcr.io/shallowboii/beer-factory-<component>`, for example `beer-factory-fermentation-maturation`, and are listed under the repository's **Packages**.
+
+#### Reading the results
+Open the **Actions** tab on GitHub, or the GitHub Actions sidebar in VS Code. Select **CI/CD Workflow**, then the run, then the job. For a failed job, the failing step's log has the details. Code analysis warnings are listed under **Annotations** on the run's summary page.
+
+#### How the smoke test works
+It follows the same steps as the minikube setup in [src/beer_factory/deploy/README.md](src/beer_factory/deploy/README.md), inside the CI machine:
+
+1. [kind](https://kind.sigs.k8s.io/) starts a single-node Kubernetes cluster.
+2. The seven images built from this commit are pulled from GitHub Packages, renamed to the `docker.io/beer-factory/<name>:dev` names the manifests expect, and loaded into the cluster.
+3. `kubectl apply -k .github/smoke-test` deploys `src/beer_factory/deploy` unchanged, except that the scheduler produces 2 batches instead of 48. See [.github/smoke-test/kustomization.yaml](.github/smoke-test/kustomization.yaml).
+4. The job waits up to 25 minutes for the backend Pod to reach `Succeeded`. The scheduler exits successfully only when every batch has finished. Fermentation alone takes 336 simulated hours, which is about 6 real minutes.
+
+If the wait times out, the last step prints the Pod list and the scheduler's log.
+
+#### Running the same checks locally
+The unit tests run on Linux or WSL with `librdkafka-dev`, Java 17 and Maven installed. From `src/beer_factory`:
+
+```sh
+make -C machine_commons test
+make -C machine_commons/machine_kafka test
+make -C machine_commons/machine_mqtt test
+make -C mashing test        # and the same for lautering, boiling, whirlpooling, filtering
+make -C fermentation_maturation test-reuse
+mvn -f backend/pom.xml test
+```
+
+To run the smoke test on minikube, build and load the images as described in the deployment README. Then, from the repository root, run `kubectl apply -k .github/smoke-test` instead of `kubectl apply -k deploy`.
+
+#### Changing the workflow
+- **Adding a component:** add it to the loops in *Build application* and *Test application*, the `matrix` in *Build and push image*, and the image list in *Deploy application*.
+- **Changing the smoke test's batch count:** edit `value` in [.github/smoke-test/kustomization.yaml](.github/smoke-test/kustomization.yaml).
 
 ### Hand in Workflow
 The hand-in workflow includes some of the jobs from the CI/CD workflow and some additional ones:
@@ -70,7 +113,7 @@ The directory latexUtils contains scripts for compiling LaTeX locally using dock
 
 ### Src
 This folder is intended for organizing and storing all your source code. You decide on the structure but please keep everything source code related inside `./src`.
-You are allowed to have your DockerFiles at root level for build context reasons, as the example DockerFile provided.
+Each component's Dockerfile lives in its own folder, `src/beer_factory/<component>/Dockerfile`, and is built with `src/beer_factory` as the build context. The template's example Dockerfile at the repository root has been removed; nothing uses it.
 
 ## Compiling Latex
 You can compile latex source files to PDF locally. Multiple options are available; choose the one you prefer.

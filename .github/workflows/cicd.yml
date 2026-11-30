@@ -1,6 +1,10 @@
+# CI/CD for the beer factory. What each job does, and how to run the same
+# checks locally, is described in the "CI/CD Workflow" section of README.md.
+#
+#   clone-repository ─┬─ code-analysis ─────┐
+#                     └─ build-application ─┴─ test-application ─ build-push-docker-image ─ deploy-application
 name: CI/CD Workflow
 
-  # Workflow triggers
 on:
   push:
     branches:
@@ -10,93 +14,43 @@ on:
     branches:
       - main
       - master
+  # Adds a "Run workflow" button to the Actions tab.
+  workflow_dispatch:
 
-  # Environment Variables
+# A newer run for the same branch cancels the one it supersedes.
+concurrency:
+  group: cicd-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
-  PACKAGE_REGISTRY_TO_USE: thmork
-  DOCKER_IMAGE_NAME: lowercase-name-dockerimage
-  PROJECT_NAME: ProjectName
-  GROUP_NUMBER: GroupNumber #I.e  Group02
+  FACTORY_DIR: src/beer_factory
+  IMAGE_REGISTRY: ghcr.io/shallowboii
+  MQTT_C_VERSION: v1.1.7
 
 jobs:
-  # Create artifact of repository source code to use for consistensy accross all jobs
+  # Create artifact of repository source code to use for consistency across all jobs
   clone-repository:
     runs-on: ubuntu-latest
     permissions:
-      packages: write
-      contents: read 
+      contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4.0.0
-      - name: Upload Repository artifacts
+        uses: actions/checkout@v4
+      - name: Upload repository artifact
         uses: actions/upload-artifact@v4
         with:
           name: repository-artifacts
-          path: .
+          # Keep dotfiles such as .dockerignore and .github, but not the git history.
+          include-hidden-files: true
+          path: |
+            .
+            !.git
 
-  # Perform linting and/or other static code analysis
+  # Static analysis. A finding marks its step as failed but never stops the pipeline.
   code-analysis:
     runs-on: ubuntu-latest
     needs: clone-repository
     permissions:
-      contents: read 
-    # Allow continuation of pipeline if linting fails
-    continue-on-error: true
-    steps:
-      - name: Download repository artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: repository-artifacts
-          path: .
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y 
-          echo "install your-linting-dependencies"
-      - name: Run Linter / Other Code Analysis tool
-        run: echo "running linter"
-  
-  # Job for compiling applicaitons and uploading as an artifact
-  build-application:
-    runs-on: ubuntu-latest
-    needs: clone-repository
-    steps:
-      - name: Download repository artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: repository-artifacts
-          path: .
-      # Your logic for building the applicaiton, language dependent
-      - name: Build application
-        run:  echo "build app"
-      # Upload compiled artifact
-      - name: Upload Build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-artifact
-          path: ./src # Replace with path to your compiled artifact
-  
-  # Job for testing the application i.e 
-  test-application:
-    runs-on: ubuntu-latest
-    needs: [build-application,code-analysis]
-    # Allow pipeline to continue on error
-    continue-on-error: true
-    steps:
-      # Download build artifact and use for applicaiton tests
-      - name: Download build artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: build-artifact
-          path: ./build
-      - name: Test application
-        run: echo "test"
-
-  build-push-docker-image:
-    runs-on: ubuntu-latest
-    needs: [test-application]
-    permissions:
-      packages: write
       contents: read
     steps:
       - name: Download repository artifact
@@ -104,29 +58,204 @@ jobs:
         with:
           name: repository-artifacts
           path: .
-      - name: Login to GitHub Package Registry
-        uses: docker/login-action@v2
+      - name: Install analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cppcheck shellcheck
+      # Checks the factory code only: test code is skipped, and so are the
+      # "could be declared const" hints. Findings appear as annotations on the
+      # run's summary page.
+      - name: cppcheck (C code)
+        continue-on-error: true
+        run: >
+          cppcheck --enable=warning,style,performance,portability --std=c11
+          --inline-suppr --error-exitcode=1 --quiet
+          --suppress=constParameter --suppress=constParameterPointer
+          --suppress=constParameterCallback --suppress=constVariable
+          --suppress=constVariablePointer
+          --template='::warning file={file},line={line},col={column}::{id}: {message}'
+          -i tests/ -i "$FACTORY_DIR/filtering/src/test_filtering.c"
+          "$FACTORY_DIR"
+      - name: shellcheck (deployment scripts)
+        continue-on-error: true
+        run: shellcheck -f gcc "$FACTORY_DIR"/deploy/scripts/*.sh
+      - name: kubeconform (Kubernetes manifests)
+        continue-on-error: true
+        run: |
+          kubectl kustomize "$FACTORY_DIR/deploy" > rendered.yaml
+          docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary < rendered.yaml
+
+  # Compile the six machine controllers and the backend, and upload them as an artifact.
+  build-application:
+    runs-on: ubuntu-latest
+    needs: clone-repository
+    permissions:
+      contents: read
+    steps:
+      - name: Download repository artifact
+        uses: actions/download-artifact@v4
         with:
-          # Authenticate with GitHub Container Registry, could be changed to use DockerHub
+          name: repository-artifacts
+          path: .
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librdkafka-dev
+          git clone --quiet --depth 1 --branch "$MQTT_C_VERSION" \
+            https://github.com/LiamBindle/MQTT-C.git "$RUNNER_TEMP/mqtt-c"
+      - name: Build machine controllers
+        run: |
+          for machine in mashing lautering boiling whirlpooling filtering fermentation_maturation; do
+            make -C "$FACTORY_DIR/$machine" all MQTT_C_DIR="$RUNNER_TEMP/mqtt-c"
+          done
+      - name: Build backend
+        run: mvn -B -ntp -f "$FACTORY_DIR/backend/pom.xml" package -DskipTests
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-artifact
+          if-no-files-found: error
+          path: |
+            ${{ env.FACTORY_DIR }}/mashing/build/mashing
+            ${{ env.FACTORY_DIR }}/lautering/build/lautering
+            ${{ env.FACTORY_DIR }}/boiling/build/boiling-mqtt
+            ${{ env.FACTORY_DIR }}/whirlpooling/build/whirlpooling
+            ${{ env.FACTORY_DIR }}/filtering/build/filtering
+            ${{ env.FACTORY_DIR }}/fermentation_maturation/build/tank-mqtt
+            ${{ env.FACTORY_DIR }}/backend/target/*.jar
+
+  # Run all unit tests. None of them need a broker; each suite builds its own test binaries.
+  test-application:
+    runs-on: ubuntu-latest
+    needs: [build-application, code-analysis]
+    permissions:
+      contents: read
+    steps:
+      - name: Download repository artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: repository-artifacts
+          path: .
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librdkafka-dev
+      - name: Shared library tests
+        run: |
+          make -C "$FACTORY_DIR/machine_commons" test
+          make -C "$FACTORY_DIR/machine_commons/machine_kafka" test
+          make -C "$FACTORY_DIR/machine_commons/machine_mqtt" test
+      - name: Machine controller tests
+        run: |
+          for machine in mashing lautering boiling whirlpooling filtering; do
+            make -C "$FACTORY_DIR/$machine" test
+          done
+          # The legacy tank tests use an older API; the Dockerfile runs this same suite.
+          make -C "$FACTORY_DIR/fermentation_maturation" test-reuse
+      - name: Backend tests
+        run: mvn -B -ntp -f "$FACTORY_DIR/backend/pom.xml" test
+
+  # Build the seven images that Kubernetes deploys. Pull requests only build
+  # them; other runs also push them to GitHub Packages.
+  build-push-docker-image:
+    runs-on: ubuntu-latest
+    needs: test-application
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { folder: mashing, image: mashing }
+          - { folder: lautering, image: lautering }
+          - { folder: boiling, image: boiling }
+          - { folder: whirlpooling, image: whirlpooling }
+          - { folder: filtering, image: filtering }
+          - { folder: fermentation_maturation, image: fermentation-maturation }
+          - { folder: backend, image: backend }
+    steps:
+      - name: Download repository artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: repository-artifacts
+          path: .
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login to GitHub Package Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Transform github.actor to lowercase
-      - name: Transform username to lowercase
-        run: echo "OWNER_LOWER=$(echo ${{ github.repository_owner }} | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
-      # Building and pushing application image go to: GitHub -> Profile -> Packages 
-      - name: Build & Push image
-        uses: docker/build-push-action@v3
+      - name: Build & push image
+        uses: docker/build-push-action@v6
         with:
-          context: . #Path to your dockerfile
-          push: true
-          tags: ghcr.io/${{ env.OWNER_LOWER }}/${{ env.DOCKER_IMAGE_NAME }}:1.0-${{ github.sha }},ghcr.io/${{ env.OWNER_LOWER }}/${{ env.DOCKER_IMAGE_NAME }}:latest
+          context: ${{ env.FACTORY_DIR }}
+          file: ${{ env.FACTORY_DIR }}/${{ matrix.folder }}/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          # Every image is tagged with its commit; only master also moves "latest".
+          tags: |
+            ${{ env.IMAGE_REGISTRY }}/beer-factory-${{ matrix.image }}:${{ github.sha }}
+            ${{ github.ref == 'refs/heads/master' && format('{0}/beer-factory-{1}:latest', env.IMAGE_REGISTRY, matrix.image) || '' }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
-  # Job for deploying the application, could be the logic for deploying to your VM  
+  # Smoke test: start a throwaway Kubernetes cluster, deploy the images from
+  # this commit, and check that a short production run completes.
   deploy-application:
     runs-on: ubuntu-latest
-    needs: [build-push-docker-image]
-    continue-on-error: true
+    needs: build-push-docker-image
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
     steps:
-      - name: Logic for deploying application
-        run: echo "deploy app"
+      - name: Download repository artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: repository-artifacts
+          path: .
+      - name: Create Kubernetes cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: beer-factory
+      - name: Login to GitHub Package Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The manifests use the local image names that deploy/scripts/images.sh
+      # creates, so each pushed image is renamed to that before loading it.
+      - name: Load images into the cluster
+        run: |
+          for image in mashing lautering boiling whirlpooling filtering fermentation-maturation backend; do
+            docker pull "$IMAGE_REGISTRY/beer-factory-$image:$GITHUB_SHA"
+            docker tag "$IMAGE_REGISTRY/beer-factory-$image:$GITHUB_SHA" "docker.io/beer-factory/$image:dev"
+            kind load docker-image "docker.io/beer-factory/$image:dev" --name beer-factory
+          done
+      - name: Deploy the factory (2 batches)
+        run: kubectl apply -k .github/smoke-test
+      # Covers startup and the run. A failed run shows up as a timeout.
+      - name: Wait for the production run to finish
+        run: kubectl -n beer-factory wait pod/backend --for=jsonpath='{.status.phase}'=Succeeded --timeout=25m
+      - name: Show pods and scheduler logs
+        if: always()
+        run: |
+          kubectl -n beer-factory get pods
+          kubectl -n beer-factory logs pod/backend -c backend --tail=100

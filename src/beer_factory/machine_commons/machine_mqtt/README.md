@@ -2,24 +2,24 @@
 
 All six C controller types publish on the common `heartbeat` topic, matching the
 Java schedulers' subscription. `HEARTBEAT_TOPIC` in `heartbeat.h` supplies the
-controller topic. The first update publishes immediately, then every **5 simulated
-seconds**. Both Java schedulers flag silence at **30 simulated seconds** since
-the last received heartbeat. Both durations use `SECONDS_PER_SIM_HOUR`:
+controller topic. The first update publishes immediately, then every **5 real
+seconds**. Both Java schedulers flag silence at **30 real seconds** since the
+last received heartbeat.
 
-`real seconds = simulated seconds * SECONDS_PER_SIM_HOUR / 3600`
+Heartbeats run on real time at every `SECONDS_PER_SIM_HOUR` setting. A heartbeat
+says the process is alive, which does not depend on how fast the simulated
+brewing runs. With 29 controllers this is about 6 messages per second.
 
-| `SECONDS_PER_SIM_HOUR` | Heartbeat interval | Scheduler silence timeout |
-| --- | --- | --- |
-| `1` (default) | approximately 1.389 ms | approximately 8.333 ms |
-| `60` | approximately 83.333 ms | 500 ms |
-| `3600` | 5 real seconds | 30 real seconds |
+Heartbeats used to follow simulated time. At the default speed (`1`) that meant
+one every 1.4 ms per controller, about 20,000 QoS 1 messages per second in total.
+RabbitMQ's acknowledgements could not keep up, so each controller's MQTT send
+buffer filled within seconds (`MQTT_ERROR_SEND_BUFFER_IS_FULL`) and its
+heartbeats stopped for good.
 
-Controllers pass their simulated clock to the library. Schedulers use monotonic
-nanosecond timestamps captured in the MQTT receive callback, so fractional real
-seconds are preserved and time spent waiting in the inbox counts toward the
-timeout. Poll waits are kept below the heartbeat interval at accelerated scales.
-Actual delivery and detection still depend on CPU scheduling and I/O latency;
-these timers do not provide a hard real-time guarantee on Kubernetes.
+Controllers pass `CLOCK_MONOTONIC` whole seconds to the library. Schedulers use
+monotonic nanosecond timestamps captured in the MQTT receive callback, so time
+spent waiting in the inbox counts toward the timeout. Actual delivery and
+detection still depend on CPU scheduling and I/O latency.
 
 The payload's Unix timestamp stays on real time. MQTT I/O and its 60-real-second
 connection keep-alive are serviced on every update.
@@ -51,9 +51,10 @@ or running cluster.
 
 ```c
 int mqtt_on = *heartbeat_init("BOILING", 7) == MQTT_OK;
-/* Use the same simulated clock as the process controller: */
-uint64_t now_seconds = simulation_clock_seconds(&now, seconds_per_sim_hour);
-heartbeat_update(HEARTBEAT_TOPIC, now_seconds);
+/* Pass real time, not the simulated process clock: */
+struct timespec now;
+clock_gettime(CLOCK_MONOTONIC, &now);
+heartbeat_update(HEARTBEAT_TOPIC, (uint64_t)now.tv_sec);
 heartbeat_destroy();
 ```
 

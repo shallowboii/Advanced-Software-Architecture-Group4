@@ -131,8 +131,9 @@ int main(int argc, char **argv) {
       send_status(&c, KAFKA_IDLE);
     }
 
-    heartbeat_update(HEARTBEAT_TOPIC, c.now);
-    /* Keep polling below the accelerated five-simulated-second heartbeat period. */
+    /* Heartbeats run on real time, whatever the simulation speed. */
+    heartbeat_update(HEARTBEAT_TOPIC, (uint64_t)now.tv_sec);
+    /* A short loop keeps the accelerated process clock accurate. */
     nanosleep(&(struct timespec){.tv_nsec = 100000}, NULL);
   }
 
