@@ -72,6 +72,15 @@ class ControllerTests(unittest.TestCase):
                 if scenario == "send-error":
                     self.assertNotIn("SYNC", result.stdout)
 
+    def test_stop_acknowledges_interrupted_batch_without_completing_it(self):
+        result = self.run_controller("7", scenario="stop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("KAFKA 4 B-1\n", result.stdout)
+        self.assertEqual(result.stdout.count("KAFKA 6 B-1\n"), 1)
+        self.assertNotIn("KAFKA 3", result.stdout)
+        self.assertNotIn("Boiling complete", result.stdout)
+        self.assertIn("SEND 3605 heartbeat", result.stdout)
+
     def test_clock_failure_cleans_up_and_exits(self):
         result = self.run_controller("7", scenario="clock-error")
         self.assertNotEqual(result.returncode, 0)

@@ -11,6 +11,18 @@ and shared simulation-time setup are documented in `../deploy/README.md`.
 Both schedulers share `HeartbeatMonitor` and `SchedulerRecovery`.
 See [machine recovery](../deploy/README.md#machine-failure-and-recovery).
 
+## Machine control
+
+```java
+recovery.requestControl("stop", "mashing", 0);   // queued for the scheduler thread
+recovery.stoppedMachines();                    // STOPPING / STOPPED snapshot
+recovery.requestControl("resume", "mashing", 0);
+```
+
+Stops persist in `brewery:stopped_machines` until resume. `STOP_ACK` confirms the
+stop; the interrupted batch stays failed. Resume requires a live heartbeat and
+confirmed STOP/FLUSH.
+
 ## Docker
 
 From `src/beer_factory`, build with one command; no host Java or Maven is needed:

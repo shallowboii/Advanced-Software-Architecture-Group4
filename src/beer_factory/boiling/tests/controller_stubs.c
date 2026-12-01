@@ -52,8 +52,10 @@ int kafka_poll(rd_kafka_t *handle, kafka_message_handler handler, void *context)
     return 0;
   kafka_message_t msg = {0};
   msg.type = scenario("status-only") ? KAFKA_RUNNING : KAFKA_START;
+  if (scenario("stop") && tick == 1) msg.type = KAFKA_STOP;
   msg.machine_id = machine_id + (scenario("wrong-id") ? 1 : 0);
   strcpy(msg.batch_id, tick == 0 ? "B-1" : "B-busy");
+  strcpy(msg.message_id, tick == 0 ? "start-command" : "stop-command");
   handler(&msg, context);
   return 1;
 }
@@ -64,6 +66,7 @@ int kafka_send(rd_kafka_t *handle, const char *topic,
       strcmp(msg->machine_type, "boiling") != 0 || msg->machine_id != machine_id)
     abort();
   printf("KAFKA %d %s\n", msg->type, msg->batch_id);
+  if (msg->type == KAFKA_STOP_ACK && strcmp(msg->message_id, "stop-command") != 0) abort();
   return 0;
 }
 

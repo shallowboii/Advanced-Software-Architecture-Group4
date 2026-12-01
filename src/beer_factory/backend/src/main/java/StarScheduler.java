@@ -255,8 +255,8 @@ public class StarScheduler {
 
     static SchedulerRecovery newRecovery() {
         return SchedulerRecovery.forPlant(PLANT, Step::name, Step::count, ID_BASE, TOPIC_PREFIX,
-                () -> redis, () -> producer, machine -> onStatus(new Status("ERROR",
-                        machine.type(), machine.id(), "", "E_HEARTBEAT", SchedulerRecovery.timeoutReason())));
+                () -> redis, () -> producer, (machine, code, reason) -> onStatus(new Status("ERROR",
+                        machine.type(), machine.id(), "", code, reason)));
     }
 
     static void hbPoll() {

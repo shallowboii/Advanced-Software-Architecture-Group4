@@ -12,10 +12,10 @@ final class Wire {
     static final int L_NAME = 32, L_BATCH = 64, L_MSGID = 96, L_TS = 32, L_REASON = 128;
     static final int PARAM_SIZE = 40;   // name[32] + double
     static final int MAX_PARAMS = 16;
-    static final String[] TYPES = {"START", "STOP", "FLUSH", "IDLE", "RUNNING", "ERROR"};
+    static final String[] TYPES = {"START", "STOP", "FLUSH", "IDLE", "RUNNING", "ERROR", "STOP_ACK"};
 
     record Msg(String type, String machineType, int machineId, String batchId,
-               String errorCode, String errorReason, double durationSeconds) {}
+               String errorCode, String errorReason, double durationSeconds, String messageId) {}
 
     private static void putStr(ByteBuffer b, int off, int cap, String s) {
         byte[] x = s.getBytes(StandardCharsets.US_ASCII);
@@ -51,6 +51,10 @@ final class Wire {
         return b.array();
     }
 
+    static byte[] encodeStop(String machineType, int machineId, String messageId) {
+        return message(1, machineType, machineId, "", messageId).array();
+    }
+
     static byte[] encodeFlush(String machineType, int machineId, String messageId) {
         // An empty batch targets whatever stale contents the controller has, including
         // a restarted controller that no longer remembers the scheduler's batch ID.
@@ -59,14 +63,20 @@ final class Wire {
 
     static byte[] encodeStatus(String type, String machineType, int machineId,
                                String batchId, String errorCode, String errorReason) {
+        return encodeStatus(type, machineType, machineId, batchId, errorCode, errorReason,
+                batchId + "-" + machineType + "-" + type.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    static byte[] encodeStatus(String type, String machineType, int machineId,
+                               String batchId, String errorCode, String errorReason, String messageId) {
         int ordinal = switch (type) {
             case "IDLE" -> 3;
             case "RUNNING" -> 4;
             case "ERROR" -> 5;
+            case "STOP_ACK" -> 6;
             default -> throw new IllegalArgumentException("Not a status: " + type);
         };
-        ByteBuffer b = message(ordinal, machineType, machineId, batchId,
-                batchId + "-" + machineType + "-" + type.toLowerCase(java.util.Locale.ROOT));
+        ByteBuffer b = message(ordinal, machineType, machineId, batchId, messageId);
         putStr(b, O_ECODE, L_NAME, errorCode);
         putStr(b, O_EREASON, L_REASON, errorReason);
         return b.array();
@@ -92,6 +102,6 @@ final class Wire {
         }
         return new Msg(TYPES[t], getStr(b, O_MTYPE, L_NAME), b.getInt(O_MID),
                 getStr(b, O_BATCH, L_BATCH), getStr(b, O_ECODE, L_NAME),
-                getStr(b, O_EREASON, L_REASON), duration);
+                getStr(b, O_EREASON, L_REASON), duration, getStr(b, O_MSGID, L_MSGID));
     }
 }

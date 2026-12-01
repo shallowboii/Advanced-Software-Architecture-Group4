@@ -20,7 +20,7 @@ class HeartbeatMonitorTest {
     private static final long TIMEOUT = 3 * INTERVAL;
     private static final int ID = 7;
     private static final String TOPIC = "test.machine.boiling";
-    private final List<HeartbeatMonitor.Machine> failures = new ArrayList<>();
+    private final List<MachineId> failures = new ArrayList<>();
     private HeartbeatMonitor monitor;
     private MockProducer<String, byte[]> producer;
     private RecoveryRedis redis;
@@ -32,8 +32,8 @@ class HeartbeatMonitorTest {
     }
 
     private HeartbeatMonitor newMonitor() {
-        return new HeartbeatMonitor(Map.of("boiling", 1, "fermentation_maturation", 24),
-                ID, "test.", TIMEOUT, failures::add, () -> redis);
+        return new HeartbeatMonitor(MachineId.catalog(Map.of("boiling", 1, "fermentation_maturation", 24), ID),
+                "test.", TIMEOUT, failures::add, () -> redis);
     }
 
     private void recover(long now) {
@@ -66,7 +66,7 @@ class HeartbeatMonitorTest {
         monitor.expire(TIMEOUT);
         assertFalse(monitor.available("boiling", ID));
         assertEquals(Set.of("BOILING-7"), redis.smembers(HeartbeatMonitor.STALE_MACHINES_KEY));
-        assertEquals(List.of(new HeartbeatMonitor.Machine("boiling", ID)), failures);
+        assertEquals(List.of(new MachineId("boiling", ID)), failures);
         monitor.expire(TIMEOUT + INTERVAL);
         assertEquals(1, failures.size());
         monitor.flushRecovered(producer, TIMEOUT + INTERVAL);

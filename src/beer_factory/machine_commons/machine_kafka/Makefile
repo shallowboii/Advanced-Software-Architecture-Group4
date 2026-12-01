@@ -29,8 +29,12 @@ build/libmachinekafka.a: build/machine_kafka.o
 build/test-machine-kafka: tests/test_machine_kafka.c machine_kafka.c machine_kafka.h | build
 	$(CC) $(CPPFLAGS) $(KAFKA_CFLAGS) -I. $(CFLAGS) -UNDEBUG tests/test_machine_kafka.c machine_kafka.c $(LDFLAGS) $(KAFKA_LIBS) $(LDLIBS) -o $@
 
-test: build/test-machine-kafka
+build/test-stop-ack: tests/test_stop_ack.c machine_kafka.h | build
+	$(CC) $(CPPFLAGS) $(KAFKA_CFLAGS) -I. $(CFLAGS) -UNDEBUG $< -o $@
+
+test: build/test-machine-kafka build/test-stop-ack
 	./build/test-machine-kafka
+	./build/test-stop-ack
 
 # Prints the flags a machine needs to link against this library.
 libs:

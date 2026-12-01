@@ -37,12 +37,12 @@ The controller waits for `KAFKA_START` on `asaat67.machine.mashing` for its mach
 number, using a separate consumer group (`mashing-<machine-number>`). It replies
 with `KAFKA_RUNNING`, then `KAFKA_IDLE` after two hours, preserving the batch ID.
 Messages for other machines, statuses, and starts received while busy are ignored.
-Stop, flush, and start parameters are not handled, as in the other controllers.
+`STOP -> STOP_ACK`; `FLUSH -> IDLE`. START parameters are ignored.
 It prints `Mashing started`, then `done_mashing` at completion and stays running
 in `Wait`. With a broker available at
 `localhost:1883`, machine `0` connects as `MASHING-0` and sends heartbeats on the
 `heartbeat` topic every 5 real seconds, including after completion, with an
-immediate first heartbeat. Scheduler silence detection uses 30 real seconds.
+immediate first heartbeat. Scheduler timeout: `HEARTBEAT_MISSED_LIMIT * 5` real seconds.
 Neither depends on `SECONDS_PER_SIM_HOUR`.
 The default Kafka and MQTT connections match `../docker-compose.yml`, including
 RabbitMQ's `admin` / `admin123` credentials. See the

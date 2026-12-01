@@ -52,7 +52,7 @@ static void on_message(const kafka_message_t *msg, void *context) {
   case KAFKA_STOP:
     whirlpooling_stop(&c->whirlpooling);
     printf("Whirlpooling stopped\n");
-    send_status(c, KAFKA_IDLE);
+    kafka_send_stop_ack(c->producer, TOPIC, msg, MACHINE_TYPE, c->batch_id);
     break;
 
   case KAFKA_FLUSH:

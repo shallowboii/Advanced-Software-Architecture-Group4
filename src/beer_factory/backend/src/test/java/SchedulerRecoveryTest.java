@@ -253,4 +253,46 @@ class SchedulerRecoveryTest {
         assertEquals("FLUSH", Wire.decode(producer.history().get(0).value()).type());
         assertEquals(Set.of(identity), redis.smembers(HeartbeatMonitor.STALE_MACHINES_KEY));
     }
+
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    void operatorStopFailsTheBatchAndBlocksTheMachineUntilResume(boolean star) {
+        var recovery = star ? StarScheduler.recovery : GreedyScheduler.recovery;
+        int id = star ? StarScheduler.ID_BASE : GreedyScheduler.ID_BASE;
+        if (star) {
+            StarScheduler.current[0][0] = 0;
+            StarScheduler.st[0][0] = StarScheduler.StepState.RUNNING;
+            StarScheduler.isMashing = true;
+        } else {
+            GreedyScheduler.current[0][0] = 0;
+            GreedyScheduler.st[0][0] = GreedyScheduler.StepState.RUNNING;
+        }
+        receiveHeartbeat(star, "mashing", System.nanoTime());
+        var requested = recovery.requestControl("stop", "mashing", id);
+        recovery.poll(System.nanoTime());
+        assertEquals("STOPPING", requested.join().status());
+        assertEquals("E_STOPPED", lastError.get("code"));
+        receiveStatus(star, "mashing", "IDLE", "batch1", 10);
+        String command = Wire.decode(producer.history().get(0).value()).messageId();
+        byte[] ack = Wire.encodeStatus("STOP_ACK", "mashing", id, "batch1", "", "", command);
+        assertTrue(recovery.consumeStatus(new ConsumerRecord<>(
+                (star ? StarScheduler.TOPIC_PREFIX : GreedyScheduler.TOPIC_PREFIX) + "machine.mashing",
+                0, 11, String.valueOf(id), ack)));
+        assertFalse(recovery.available("mashing", id));
+        assertFalse(allDone(star));
+        if (star) {
+            assertTrue(StarScheduler.failed[0]);
+            assertEquals(StarScheduler.StepState.FAILED, StarScheduler.st[0][0]);
+            assertEquals(-1, StarScheduler.idleMachine(0));
+        } else {
+            assertTrue(GreedyScheduler.failed[0]);
+            assertEquals(GreedyScheduler.StepState.FAILED, GreedyScheduler.st[0][0]);
+            assertFalse(GreedyScheduler.canStart(1, 0));
+        }
+        var resumed = recovery.requestControl("resume", "mashing", id);
+        recovery.poll(System.nanoTime());
+        assertEquals("ENABLED", resumed.join().status());
+        assertTrue(recovery.available("mashing", id));
+        assertTrue(allDone(star));
+    }
 }
