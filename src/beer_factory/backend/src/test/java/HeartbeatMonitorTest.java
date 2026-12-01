@@ -15,7 +15,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class HeartbeatMonitorTest {
+public class HeartbeatMonitorTest {
     private static final long INTERVAL = HeartbeatMonitor.INTERVAL_NS;
     private static final long TIMEOUT = 3 * INTERVAL;
     private static final int ID = 7;
@@ -25,7 +25,7 @@ class HeartbeatMonitorTest {
     private MockProducer<String, byte[]> producer;
     private RecoveryRedis redis;
 
-    @BeforeEach void setup() {
+    @BeforeEach public void setup() {
         redis = new RecoveryRedis();
         monitor = newMonitor();
         producer = new MockProducer<>(true, new StringSerializer(), new ByteArraySerializer());
@@ -48,7 +48,7 @@ class HeartbeatMonitorTest {
                 new ConsumerRecord<>(TOPIC, 0, offset, "7", new byte[0]));
     }
 
-    @Test void missedHeartbeatConfigurationIsValidated() {
+    @Test public void missedHeartbeatConfigurationIsValidated() {
         assertEquals(6, HeartbeatMonitor.parseMissedLimit(null));
         assertEquals(6, HeartbeatMonitor.parseMissedLimit(""));
         assertEquals(1, HeartbeatMonitor.parseMissedLimit("1"));
@@ -59,7 +59,7 @@ class HeartbeatMonitorTest {
             assertThrows(IllegalArgumentException.class, () -> HeartbeatMonitor.parseMissedLimit(value));
     }
 
-    @Test void expiresAtExactlyTheConfiguredNumberOfRealIntervals() {
+    @Test public void expiresAtExactlyTheConfiguredNumberOfRealIntervals() {
         monitor.heartbeat("BOILING-7", 0);
         monitor.expire(TIMEOUT - 1);
         assertTrue(monitor.available("boiling", ID));
@@ -73,7 +73,7 @@ class HeartbeatMonitorTest {
         assertTrue(producer.history().isEmpty(), "Never send FLUSH while still silent");
     }
 
-    @Test void firstAndRegularHeartbeatsDoNotFlushAndUnknownIdentitiesAreIgnored() {
+    @Test public void firstAndRegularHeartbeatsDoNotFlushAndUnknownIdentitiesAreIgnored() {
         assertFalse(monitor.heartbeat("BOILING-6", 0));
         assertFalse(monitor.heartbeat("BOILING-8", 0));
         assertFalse(monitor.heartbeat("UNKNOWN-7", 0));
@@ -89,7 +89,7 @@ class HeartbeatMonitorTest {
         assertTrue(monitor.available("fermentation_maturation", 30), "Unseen machines support mocks");
     }
 
-    @Test void returningHeartbeatSendsBinaryFlushAndWaitsForANewerIdle() {
+    @Test public void returningHeartbeatSendsBinaryFlushAndWaitsForANewerIdle() {
         recover(TIMEOUT);
         assertEquals(1, producer.history().size());
         var sent = producer.history().get(0);
@@ -115,7 +115,7 @@ class HeartbeatMonitorTest {
         assertEquals(1, producer.history().size(), "Healthy heartbeats must not repeat FLUSH");
     }
 
-    @Test void gapBetweenQueuedHeartbeatsStillRequiresFlush() {
+    @Test public void gapBetweenQueuedHeartbeatsStillRequiresFlush() {
         monitor.heartbeat("BOILING-7", 0);
         // No expire() call in between: simulates draining a delayed MQTT inbox.
         monitor.heartbeat("BOILING-7", TIMEOUT);
@@ -124,7 +124,7 @@ class HeartbeatMonitorTest {
         assertEquals("FLUSH", Wire.decode(producer.history().get(0).value()).type());
     }
 
-    @Test void expiredQueuedHeartbeatDoesNotMakeTheMachineAvailable() {
+    @Test public void expiredQueuedHeartbeatDoesNotMakeTheMachineAvailable() {
         monitor.heartbeat("BOILING-7", 0);
         monitor.expire(TIMEOUT);
         monitor.heartbeat("BOILING-7", TIMEOUT);
@@ -134,7 +134,7 @@ class HeartbeatMonitorTest {
         assertFalse(monitor.available("boiling", ID));
     }
 
-    @Test void aSecondOutageRequiresAnotherFlushForOnlyTheAffectedTank() {
+    @Test public void aSecondOutageRequiresAnotherFlushForOnlyTheAffectedTank() {
         String tank = "FERMENTATION_MATURATION-30";
         monitor.heartbeat(tank, 0);
         monitor.heartbeat(tank, TIMEOUT);
@@ -149,7 +149,7 @@ class HeartbeatMonitorTest {
         assertEquals(2, failures.size());
     }
 
-    @Test void idleArrivingBeforeProducerAcknowledgmentIsRemembered() {
+    @Test public void idleArrivingBeforeProducerAcknowledgmentIsRemembered() {
         producer = new MockProducer<>(false, new StringSerializer(), new ByteArraySerializer());
         recover(TIMEOUT);
         assertTrue(status("IDLE", 1));
@@ -160,7 +160,7 @@ class HeartbeatMonitorTest {
         assertFalse(monitor.hasPendingRecovery());
     }
 
-    @Test void failedAsynchronousDeliveryRetriesWithoutUnlockingTheMachine() {
+    @Test public void failedAsynchronousDeliveryRetriesWithoutUnlockingTheMachine() {
         producer = new MockProducer<>(false, new StringSerializer(), new ByteArraySerializer());
         recover(TIMEOUT);
         assertTrue(status("IDLE", 1));
@@ -176,7 +176,7 @@ class HeartbeatMonitorTest {
         assertTrue(monitor.available("boiling", ID));
     }
 
-    @Test void failedSynchronousSendRetriesWithoutUnlockingTheMachine() {
+    @Test public void failedSynchronousSendRetriesWithoutUnlockingTheMachine() {
         producer.sendException = new KafkaException("queue unavailable");
         recover(TIMEOUT);
         assertFalse(monitor.available("boiling", ID));
@@ -188,7 +188,7 @@ class HeartbeatMonitorTest {
         assertTrue(monitor.available("boiling", ID));
     }
 
-    @Test void staleMachineSurvivesSchedulerRestartBeforeFlushWasSent() {
+    @Test public void staleMachineSurvivesSchedulerRestartBeforeFlushWasSent() {
         monitor.heartbeat("BOILING-7", 0);
         monitor.expire(TIMEOUT);
         assertTrue(producer.history().isEmpty());
@@ -216,7 +216,7 @@ class HeartbeatMonitorTest {
         assertTrue(monitor.available("boiling", ID), "A confirmed cleanup must not be restored again");
     }
 
-    @Test void restartAfterSendingFlushRepeatsCleanupUntilAcknowledged() {
+    @Test public void restartAfterSendingFlushRepeatsCleanupUntilAcknowledged() {
         recover(TIMEOUT);
         monitor = newMonitor();
         monitor.restoreRecoveries();
@@ -231,7 +231,7 @@ class HeartbeatMonitorTest {
         assertTrue(redis.smembers(HeartbeatMonitor.STALE_MACHINES_KEY).isEmpty());
     }
 
-    @Test void markersForUnknownMachineIdsAreKeptWithoutBlockingThisPlant() {
+    @Test public void markersForUnknownMachineIdsAreKeptWithoutBlockingThisPlant() {
         Set<String> unknown = Set.of("BOILING-6", "BOILING-8", "UNKNOWN-7");
         redis.sadd(HeartbeatMonitor.STALE_MACHINES_KEY, unknown.toArray(String[]::new));
         monitor.restoreRecoveries();
@@ -239,12 +239,12 @@ class HeartbeatMonitorTest {
         assertEquals(unknown, redis.smembers(HeartbeatMonitor.STALE_MACHINES_KEY));
     }
 
-    @Test void cannotRestoreWhenRedisCannotBeRead() {
+    @Test public void cannotRestoreWhenRedisCannotBeRead() {
         redis.failReads = true;
         assertThrows(redis.clients.jedis.exceptions.JedisConnectionException.class, monitor::restoreRecoveries);
     }
 
-    @Test void cannotContinueAfterFailingToPersistAStaleMachine() {
+    @Test public void cannotContinueAfterFailingToPersistAStaleMachine() {
         monitor.heartbeat("BOILING-7", 0);
         redis.failAdds = true;
         assertThrows(redis.clients.jedis.exceptions.JedisConnectionException.class, () -> monitor.expire(TIMEOUT));
@@ -253,7 +253,7 @@ class HeartbeatMonitorTest {
         assertTrue(producer.history().isEmpty());
     }
 
-    @Test void redisRemovalFailureKeepsTheMachineBlockedAndItsMarkerRestorable() {
+    @Test public void redisRemovalFailureKeepsTheMachineBlockedAndItsMarkerRestorable() {
         recover(TIMEOUT);
         redis.failRemoves = true;
         assertThrows(redis.clients.jedis.exceptions.JedisConnectionException.class, () -> status("IDLE", 1));

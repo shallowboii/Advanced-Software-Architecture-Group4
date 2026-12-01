@@ -16,10 +16,10 @@ import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 
 /** Integrates durable machine recovery with any scheduler's plant and error handling. */
-final class SchedulerRecovery {
-    interface InterruptionHandler { void interrupt(MachineId machine, String code, String reason); }
+public final class SchedulerRecovery {
+    public interface InterruptionHandler { public void interrupt(MachineId machine, String code, String reason); }
     private record Request(String action, String type, int id, CompletableFuture<StoppedMachines.View> result) {}
-    final HeartbeatMonitor monitor;
+    public final HeartbeatMonitor monitor;
     private final Supplier<Producer<String, byte[]>> producer;
     private final Set<String> topics;
     private boolean consumerReady;
@@ -39,7 +39,7 @@ final class SchedulerRecovery {
         this.stops = stops;
     }
 
-    static <S> SchedulerRecovery forPlant(S[] plant, Function<S, String> type, ToIntFunction<S> count,
+    public static <S> SchedulerRecovery forPlant(S[] plant, Function<S, String> type, ToIntFunction<S> count,
                                          int idBase, String topicPrefix, Supplier<Jedis> redis,
                                          Supplier<Producer<String, byte[]>> producer,
                                          InterruptionHandler interrupt) {
@@ -57,20 +57,20 @@ final class SchedulerRecovery {
                 producer, topics, catalog, topicPrefix, stops);
     }
 
-    static String timeoutReason() {
+    private static String timeoutReason() {
         return "Missed " + HeartbeatMonitor.MISSED_LIMIT + " heartbeats";
     }
 
-    void restoreRecoveries() {
+    public void restoreRecoveries() {
         monitor.restoreRecoveries();
         stops.restore();
     }
 
-    void heartbeat(String name, long receivedAtNanos) {
+    public void heartbeat(String name, long receivedAtNanos) {
         monitor.heartbeat(name, receivedAtNanos);
     }
 
-    void poll(long nowNanos) {
+    public void poll(long nowNanos) {
         processRequests();
         monitor.expire(nowNanos);
         if (consumerReady) {
@@ -79,7 +79,7 @@ final class SchedulerRecovery {
         }
     }
 
-    ConsumerRecords<String, byte[]> pollKafka(
+    public ConsumerRecords<String, byte[]> pollKafka(
             org.apache.kafka.clients.consumer.Consumer<String, byte[]> consumer, Duration timeout) {
         ConsumerRecords<String, byte[]> records = consumer.poll(timeout);
         Set<String> assignedTopics = new HashSet<>();
@@ -93,12 +93,15 @@ final class SchedulerRecovery {
         return records;
     }
 
-    boolean available(String type, int id) {
+    public boolean available(String type, int id) {
         return monitor.available(type, id) && !stops.contains(new MachineId(type, id));
     }
 
-    boolean consumeStatus(ConsumerRecord<String, byte[]> record) {
-        Wire.Msg message = Wire.decode(record.value());
+    public boolean consumeStatus(ConsumerRecord<String, byte[]> record) {
+        return consumeStatus(record, Wire.decode(record.value()));
+    }
+
+    public boolean consumeStatus(ConsumerRecord<String, byte[]> record, Wire.Msg message) {
         if (message == null) return true;
         MachineId machine = findMachine(message.machineType(), message.machineId());
         if (machine == null || !record.topic().equals(topicPrefix + "machine." + machine.type())) return true;
@@ -119,7 +122,7 @@ final class SchedulerRecovery {
         return machine != null && machine.type().equals(type) ? machine : null;
     }
 
-    CompletableFuture<StoppedMachines.View> requestControl(String action, String type, int id) {
+    public CompletableFuture<StoppedMachines.View> requestControl(String action, String type, int id) {
         CompletableFuture<StoppedMachines.View> result = new CompletableFuture<>();
         requests.add(new Request(action, type, id, result));
         return result;
@@ -146,11 +149,11 @@ final class SchedulerRecovery {
         }
     }
 
-    List<StoppedMachines.View> stoppedMachines() {
+    public List<StoppedMachines.View> stoppedMachines() {
         return stops.snapshot();
     }
 
-    boolean hasPendingRecovery() {
+    public boolean hasPendingRecovery() {
         return monitor.hasPendingRecovery() || stops.any() || !requests.isEmpty();
     }
 }

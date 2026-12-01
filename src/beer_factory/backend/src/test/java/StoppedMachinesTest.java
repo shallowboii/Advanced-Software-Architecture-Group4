@@ -16,14 +16,14 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class StoppedMachinesTest {
-    record Step(String name, int count) {}
+public class StoppedMachinesTest {
+    private record Step(String name, int count) {}
     private final RecoveryRedis redis = new RecoveryRedis();
     private final List<String> interrupted = new ArrayList<>();
     private MockProducer<String, byte[]> producer;
     private SchedulerRecovery recovery;
 
-    @BeforeEach void setup() {
+    @BeforeEach public void setup() {
         producer = new MockProducer<>(true, new StringSerializer(), new ByteArraySerializer());
         recovery = create();
         recovery.heartbeat("BOILING-7", 0);
@@ -58,7 +58,7 @@ class StoppedMachinesTest {
         assertTrue(recovery.consumeStatus(new ConsumerRecord<>("test.machine.boiling", 0, offset, "7", bytes)));
     }
 
-    @Test void stopIsDurableBeforeDeliveryAndOnlyExplicitResumeRemovesIt() {
+    @Test public void stopIsDurableBeforeDeliveryAndOnlyExplicitResumeRemovesIt() {
         assertEquals("STOPPING", request("stop", 0).status());
         assertEquals(Set.of("BOILING-7"), redis.smembers(RedisMachineSet.STOPPED));
         assertEquals(List.of("BOILING-7:E_STOPPED"), interrupted);
@@ -76,7 +76,7 @@ class StoppedMachinesTest {
         assertFalse(recovery.hasPendingRecovery());
     }
 
-    @Test void resumeRequiresCurrentCorrelatedAcknowledgment() {
+    @Test public void resumeRequiresCurrentCorrelatedAcknowledgment() {
         request("stop", 0);
         String old = last("STOP").messageId();
         status("STOP_ACK", "unrelated-command", 1);
@@ -90,7 +90,7 @@ class StoppedMachinesTest {
         assertEquals("STOPPED", recovery.stoppedMachines().get(0).status());
     }
 
-    @Test void restartRestoresStopAndReconfirmsWithANewCommand() {
+    @Test public void restartRestoresStopAndReconfirmsWithANewCommand() {
         request("stop", 0);
         String before = last("STOP").messageId();
         status("STOP_ACK", before, 1);
@@ -110,7 +110,7 @@ class StoppedMachinesTest {
         assertEquals("STOPPED", recovery.stoppedMachines().get(0).status());
     }
 
-    @Test void flushDoesNotReleaseOperatorStopAndStopAckDoesNotAcknowledgeFlush() {
+    @Test public void flushDoesNotReleaseOperatorStopAndStopAckDoesNotAcknowledgeFlush() {
         request("stop", 0);
         recovery.poll(HeartbeatMonitor.TIMEOUT_NS);
         recovery.heartbeat("BOILING-7", HeartbeatMonitor.TIMEOUT_NS);
@@ -127,7 +127,7 @@ class StoppedMachinesTest {
         assertEquals("ENABLED", request("resume", HeartbeatMonitor.TIMEOUT_NS).status());
     }
 
-    @Test void stopAckBeforeProducerAckIsRememberedAndLostAcksAreRetried() {
+    @Test public void stopAckBeforeProducerAckIsRememberedAndLostAcksAreRetried() {
         producer = new MockProducer<>(false, new StringSerializer(), new ByteArraySerializer());
         request("stop", 0);
         status("STOP_ACK", last("STOP").messageId(), 10);
@@ -142,7 +142,7 @@ class StoppedMachinesTest {
         assertEquals(3, producer.history().size());
     }
 
-    @Test void redisFailuresDoNotSilentlyEnableOrStopMachines() {
+    @Test public void redisFailuresDoNotSilentlyEnableOrStopMachines() {
         redis.failAdds = true;
         var stop = recovery.requestControl("stop", "boiling", 7);
         assertThrows(redis.clients.jedis.exceptions.JedisConnectionException.class, () -> recovery.poll(0));
@@ -158,7 +158,7 @@ class StoppedMachinesTest {
         assertFalse(recovery.available("boiling", 7));
     }
 
-    @Test void directKafkaStopIsRecordedAndAcknowledgmentAloneCannotRestopAfterResume() {
+    @Test public void directKafkaStopIsRecordedAndAcknowledgmentAloneCannotRestopAfterResume() {
         byte[] bytes = Wire.encodeStop("boiling", 7, "external-stop");
         assertTrue(recovery.consumeStatus(new ConsumerRecord<>("test.machine.boiling", 0, 0, "7", bytes)));
         assertEquals(Set.of("BOILING-7"), redis.smembers(RedisMachineSet.STOPPED));
@@ -171,7 +171,7 @@ class StoppedMachinesTest {
         assertTrue(recovery.stoppedMachines().isEmpty());
     }
 
-    @Test void operatorCanStopWithoutMqttButResumeWaitsForMonitoring() {
+    @Test public void operatorCanStopWithoutMqttButResumeWaitsForMonitoring() {
         recovery = create();
         request("stop", 0);
         assertEquals(1, producer.history().size());
@@ -182,7 +182,7 @@ class StoppedMachinesTest {
         assertEquals("ENABLED", request("resume", 1).status());
     }
 
-    @Test void payloadOnAnotherMachinesTopicCannotStopOrAcknowledgeThisMachine() {
+    @Test public void payloadOnAnotherMachinesTopicCannotStopOrAcknowledgeThisMachine() {
         byte[] stop = Wire.encodeStop("boiling", 7, "external-stop");
         assertTrue(recovery.consumeStatus(new ConsumerRecord<>("test.machine.mashing", 0, 0, "7", stop)));
         assertTrue(redis.smembers(RedisMachineSet.STOPPED).isEmpty());
@@ -196,7 +196,7 @@ class StoppedMachinesTest {
         assertEquals("STOPPED", recovery.stoppedMachines().get(0).status());
     }
 
-    @Test void failedStopDeliveryRetriesAndConfirmedStopsDoNotRetry() {
+    @Test public void failedStopDeliveryRetriesAndConfirmedStopsDoNotRetry() {
         producer = new MockProducer<>(false, new StringSerializer(), new ByteArraySerializer());
         request("stop", 0);
         assertTrue(producer.errorNext(new org.apache.kafka.common.KafkaException("broker unavailable")));

@@ -1,6 +1,8 @@
 /** Real seconds per simulated process hour, shared with the C controllers. */
-final class SimulationClock {
-    static long realNanosForSimulatedSeconds(int simulatedSeconds, int secondsPerHour) {
+public final class SimulationClock {
+    private SimulationClock() {}
+
+    public static long realNanosForSimulatedSeconds(int simulatedSeconds, int secondsPerHour) {
         long numerator = (long) simulatedSeconds * secondsPerHour;
         // Divide before multiplying by 1e9 to avoid overflow at large scales.
         // Round the fractional nanosecond up so deadlines cannot expire early.
@@ -8,11 +10,11 @@ final class SimulationClock {
                 + ((numerator % 3600) * 1_000_000_000L + 3599) / 3600;
     }
 
-    static int secondsPerHour() {
+    public static int secondsPerHour() {
         return parse(System.getenv("SECONDS_PER_SIM_HOUR"));
     }
 
-    static int parse(String value) {
+    public static int parse(String value) {
         if (value == null || value.isEmpty()) value = "1";
         try {
             int parsed = Integer.parseInt(value);

@@ -10,20 +10,20 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /** Operator stops remain durable until explicitly resumed; ACK only confirms delivery. */
-final class StoppedMachines {
-    record View(String machineType, int machineId, String status) {}
+public final class StoppedMachines {
+    public record View(String machineType, int machineId, String status) {}
     private final Set<MachineId> stopped = new LinkedHashSet<>();
     private final Map<MachineId, PendingMachineCommand> pending = new LinkedHashMap<>();
     private final RedisMachineSet store;
     private final Consumer<MachineId> interruptBatch;
     private volatile List<View> snapshot = List.of();
 
-    StoppedMachines(RedisMachineSet store, Consumer<MachineId> interruptBatch) {
+    public StoppedMachines(RedisMachineSet store, Consumer<MachineId> interruptBatch) {
         this.store = store;
         this.interruptBatch = interruptBatch;
     }
 
-    void restore() {
+    public void restore() {
         Set<MachineId> saved = store.load();
         stopped.clear();
         pending.clear();
@@ -34,7 +34,7 @@ final class StoppedMachines {
         refresh();
     }
 
-    View stop(MachineId machine) {
+    public View stop(MachineId machine) {
         if (!stopped.contains(machine)) {
             store.add(machine);
             stopped.add(machine);
@@ -45,7 +45,7 @@ final class StoppedMachines {
         return view(machine);
     }
 
-    View resume(MachineId machine, HeartbeatMonitor monitor) {
+    public View resume(MachineId machine, HeartbeatMonitor monitor) {
         if (stopped.contains(machine)) {
             if (pending.containsKey(machine) || !monitor.alive(machine) || !monitor.available(machine.type(), machine.id()))
                 throw new IllegalStateException("Wait for STOP_ACK, a live heartbeat and any pending FLUSH");
@@ -56,7 +56,7 @@ final class StoppedMachines {
         return new View(machine.type(), machine.id(), "ENABLED");
     }
 
-    void acknowledge(MachineId machine, Wire.Msg message, ConsumerRecord<String, byte[]> record) {
+    public void acknowledge(MachineId machine, Wire.Msg message, ConsumerRecord<String, byte[]> record) {
         PendingMachineCommand command = pending.get(machine);
         if (command == null) return; // Ignore old ACKs after confirmation or resume.
         command.accept(message, record);
@@ -66,7 +66,7 @@ final class StoppedMachines {
         }
     }
 
-    void poll(Producer<String, byte[]> producer, String prefix, long now) {
+    public void poll(Producer<String, byte[]> producer, String prefix, long now) {
         boolean changed = false;
         var iterator = pending.entrySet().iterator();
         while (iterator.hasNext()) {
@@ -79,9 +79,9 @@ final class StoppedMachines {
         if (changed) refresh();
     }
 
-    boolean contains(MachineId machine) { return stopped.contains(machine); }
-    boolean any() { return !stopped.isEmpty(); }
-    List<View> snapshot() { return snapshot; }
+    public boolean contains(MachineId machine) { return stopped.contains(machine); }
+    public boolean any() { return !stopped.isEmpty(); }
+    public List<View> snapshot() { return snapshot; }
 
     private View view(MachineId machine) {
         return new View(machine.type(), machine.id(), pending.containsKey(machine) ? "STOPPING" : "STOPPED");

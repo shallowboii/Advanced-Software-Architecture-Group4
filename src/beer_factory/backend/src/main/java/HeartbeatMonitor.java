@@ -8,19 +8,19 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Scheduler-thread heartbeat tracking and durable stale-batch cleanup. */
-final class HeartbeatMonitor {
-    static final long INTERVAL_NS = 5_000_000_000L;
-    static final int MISSED_LIMIT = parseMissedLimit(System.getenv("HEARTBEAT_MISSED_LIMIT"));
-    static final long TIMEOUT_NS = INTERVAL_NS * MISSED_LIMIT;
-    static final String STALE_MACHINES_KEY = RedisMachineSet.STALE;
+public final class HeartbeatMonitor {
+    public static final long INTERVAL_NS = 5_000_000_000L;
+    public static final int MISSED_LIMIT = parseMissedLimit(System.getenv("HEARTBEAT_MISSED_LIMIT"));
+    public static final long TIMEOUT_NS = INTERVAL_NS * MISSED_LIMIT;
+    public static final String STALE_MACHINES_KEY = RedisMachineSet.STALE;
 
     private static final class Entry {
-        final MachineId machine;
-        boolean seen;
-        long lastSeen;
-        boolean silent;
-        PendingMachineCommand command;
-        Entry(MachineId machine) { this.machine = machine; }
+        private final MachineId machine;
+        private boolean seen;
+        private long lastSeen;
+        private boolean silent;
+        private PendingMachineCommand command;
+        private Entry(MachineId machine) { this.machine = machine; }
     }
 
     private final Map<String, Entry> entries = new LinkedHashMap<>();
@@ -29,7 +29,7 @@ final class HeartbeatMonitor {
     private final Consumer<MachineId> onTimeout;
     private final RedisMachineSet stale;
 
-    HeartbeatMonitor(Map<String, MachineId> catalog, String topicPrefix,
+    public HeartbeatMonitor(Map<String, MachineId> catalog, String topicPrefix,
                      long timeout, Consumer<MachineId> onTimeout, Supplier<Jedis> redis) {
         this.topicPrefix = topicPrefix;
         this.timeout = timeout;
@@ -38,7 +38,7 @@ final class HeartbeatMonitor {
         stale = new RedisMachineSet(RedisMachineSet.STALE, redis, catalog);
     }
 
-    static int parseMissedLimit(String value) {
+    public static int parseMissedLimit(String value) {
         if (value == null || value.isEmpty()) return 6;
         try {
             int count = Integer.parseInt(value);
@@ -49,25 +49,27 @@ final class HeartbeatMonitor {
                 + Long.MAX_VALUE / INTERVAL_NS);
     }
 
-    void restoreRecoveries() {
+    public void restoreRecoveries() {
         for (MachineId machine : stale.load()) {
             quarantine(entries.get(machine.name()));
             System.out.printf("heartbeat: restored pending FLUSH for %s from Redis%n", machine.name());
         }
     }
 
-    boolean heartbeat(String name, long receivedAt) {
+    public boolean heartbeat(String name, long receivedAt) {
         Entry e = entries.get(name);
         if (e == null) return false;
         // A gap must still be detected when both observations waited in the inbox.
         if (e.seen && !e.silent && receivedAt - e.lastSeen >= timeout) expire(e);
+        if (!e.seen) System.out.printf("heartbeat: first one from %s%n", name);
+        else if (e.silent) System.out.printf("heartbeat: %s is back; FLUSH required%n", name);
         e.seen = true;
         e.lastSeen = receivedAt;
         e.silent = false;
         return true;
     }
 
-    void expire(long now) {
+    public void expire(long now) {
         for (Entry e : entries.values())
             if (e.seen && !e.silent && now - e.lastSeen >= timeout) expire(e);
     }
@@ -75,6 +77,7 @@ final class HeartbeatMonitor {
     private void expire(Entry e) {
         quarantine(e);
         stale.add(e.machine); // Persist before batch failure or commands; errors stop production.
+        System.err.printf("heartbeat: %s missed %d heartbeats; quarantined%n", e.machine.name(), timeout / INTERVAL_NS);
         onTimeout.accept(e.machine);
     }
 
@@ -83,7 +86,7 @@ final class HeartbeatMonitor {
         e.command = new PendingMachineCommand(PendingMachineCommand.Type.FLUSH);
     }
 
-    void flushRecovered(Producer<String, byte[]> producer, long now) {
+    public void flushRecovered(Producer<String, byte[]> producer, long now) {
         for (Entry e : entries.values()) {
             if (e.command == null || e.silent) continue;
             if (e.command.acknowledged()) complete(e);
@@ -91,17 +94,17 @@ final class HeartbeatMonitor {
         }
     }
 
-    boolean available(String type, int id) {
+    public boolean available(String type, int id) {
         Entry e = entries.get(new MachineId(type, id).name());
         return e != null && e.command == null;
     }
 
-    boolean alive(MachineId machine) {
+    public boolean alive(MachineId machine) {
         Entry e = entries.get(machine.name());
         return e != null && e.seen && !e.silent;
     }
 
-    boolean recoveryStatus(String type, int id, String status, ConsumerRecord<String, byte[]> record) {
+    public boolean recoveryStatus(String type, int id, String status, ConsumerRecord<String, byte[]> record) {
         Entry e = entries.get(new MachineId(type, id).name());
         if (e == null || e.command == null) return false;
         if (!e.silent) {
@@ -117,7 +120,7 @@ final class HeartbeatMonitor {
         System.out.printf("heartbeat: %s FLUSH complete; available%n", e.machine.name());
     }
 
-    boolean hasPendingRecovery() {
+    public boolean hasPendingRecovery() {
         return entries.values().stream().anyMatch(e -> e.command != null);
     }
 }

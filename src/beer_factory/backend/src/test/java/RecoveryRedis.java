@@ -8,11 +8,11 @@ import java.util.Map;
 import java.util.Set;
 
 /** Redis set test double retained across simulated scheduler processes. */
-class RecoveryRedis extends Jedis {
-    final Map<String, Set<String>> sets = new HashMap<>();
-    boolean failReads;
-    boolean failAdds;
-    boolean failRemoves;
+public class RecoveryRedis extends Jedis {
+    private final Map<String, Set<String>> sets = new HashMap<>();
+    public boolean failReads;
+    public boolean failAdds;
+    public boolean failRemoves;
 
     @Override public Set<String> smembers(String key) {
         if (failReads) throw new JedisConnectionException("Redis read unavailable");
