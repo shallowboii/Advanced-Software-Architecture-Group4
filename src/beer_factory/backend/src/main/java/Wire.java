@@ -51,6 +51,12 @@ final class Wire {
         return b.array();
     }
 
+    static byte[] encodeFlush(String machineType, int machineId, String messageId) {
+        // An empty batch targets whatever stale contents the controller has, including
+        // a restarted controller that no longer remembers the scheduler's batch ID.
+        return message(2, machineType, machineId, "", messageId).array();
+    }
+
     static byte[] encodeStatus(String type, String machineType, int machineId,
                                String batchId, String errorCode, String errorReason) {
         int ordinal = switch (type) {

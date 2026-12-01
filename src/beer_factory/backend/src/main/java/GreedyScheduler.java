@@ -6,6 +6,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
@@ -61,8 +62,7 @@ public class GreedyScheduler {
     static final String MQTT_CLIENT_ID = "brewery-scheduler-hb";
     static final String HEARTBEAT_TOPIC = "heartbeat";
     // Real time: machines send a heartbeat every 5 real seconds at any simulation speed.
-    static final long HEARTBEAT_TIMEOUT_NS =
-            java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+    static final long HEARTBEAT_TIMEOUT_NS = HeartbeatMonitor.TIMEOUT_NS;
     static final int MAX_HEARTBEATS = 64;
 
     static final String REDIS_HOST = env("REDIS_HOST", "localhost");
@@ -74,7 +74,7 @@ public class GreedyScheduler {
 
     static String topic(int s) { return TOPIC_PREFIX + "machine." + PLANT[s].name(); }
 
-    static KafkaProducer<String, byte[]> producer;
+    static Producer<String, byte[]> producer;
 
     static final int ID_BASE = Integer.parseInt(env("MACHINE_ID_BASE", "0"));
 
@@ -135,6 +135,7 @@ public class GreedyScheduler {
     static Instant t0;
 
     static final List<HbEntry> hbTab = new ArrayList<>();
+    static SchedulerRecovery recovery = newRecovery();
     static final ConcurrentLinkedQueue<Heartbeat> hbInbox = new ConcurrentLinkedQueue<>();
     static MqttClient hbClient;
 
@@ -248,11 +249,18 @@ public class GreedyScheduler {
         hbClient = null;
     }
 
+    static SchedulerRecovery newRecovery() {
+        return SchedulerRecovery.forPlant(PLANT, Step::name, Step::count, ID_BASE, TOPIC_PREFIX,
+                () -> redis, () -> producer, machine -> onStatus(new Status("ERROR",
+                        machine.type(), machine.id(), "", "E_HEARTBEAT", SchedulerRecovery.timeoutReason())));
+    }
+
     static void hbPoll() {
         Heartbeat heartbeat;
         while ((heartbeat = hbInbox.poll()) != null) {
             String name = parseHeartbeatName(heartbeat.payload());
             if (name.isEmpty()) continue;
+            recovery.heartbeat(name, heartbeat.receivedAtNanos());
 
             HbEntry e = null;
             for (HbEntry x : hbTab) if (x.name.equals(name)) { e = x; break; }
@@ -280,14 +288,15 @@ public class GreedyScheduler {
         for (HbEntry e : hbTab)
             if (!e.silent && nowNanos - e.lastSeenNanos >= HEARTBEAT_TIMEOUT_NS) {
                 e.silent = true;
-                err("heartbeat: %s silent for at least 30 seconds", e.name);
+                err("heartbeat: %s silent for at least %d seconds", e.name, HEARTBEAT_TIMEOUT_NS / 1_000_000_000L);
             }
+        recovery.poll(nowNanos);
     }
 
     // ---- scheduling rules ------------------------------------------------
     static int freeTank() {
         for (int m = 0; m < PLANT[TANK_STEP].count(); m++)
-            if (tankOwner[m] < 0) return m;
+            if (tankOwner[m] < 0 && recovery.available(PLANT[TANK_STEP].name(), m + ID_BASE)) return m;
         return -1;
     }
 
@@ -304,7 +313,7 @@ public class GreedyScheduler {
     static boolean canStart(int b, int s) {
         int m = batches[b].machine[s];
 
-        if (failed[b]) return false;
+        if (failed[b] || !recovery.available(PLANT[s].name(), m + ID_BASE)) return false;
         if (st[b][s] != StepState.PENDING) return false;
         if (s > 0 && st[b][s - 1] != StepState.DONE) return false;
 
@@ -363,7 +372,7 @@ public class GreedyScheduler {
 
     static void onStatus(Status msg) {
         String t = msg.type();
-        if (!t.equals("IDLE") && !t.equals("RUNNING") && !t.equals("ERROR")) return;
+        if (!"IDLE".equals(t) && !"RUNNING".equals(t) && !"ERROR".equals(t)) return;
 
         int s = stepOf(msg.machineType());
         int m = msg.machineId() - ID_BASE;
@@ -413,13 +422,16 @@ public class GreedyScheduler {
     }
 
     static void pollKafka(KafkaConsumer<String, byte[]> cons) {
-        for (ConsumerRecord<String, byte[]> r : cons.poll(POLL_TIMEOUT)) {
+        for (ConsumerRecord<String, byte[]> r : recovery.pollKafka(cons, POLL_TIMEOUT)) {
+            hbPoll();
+            if (recovery.consumeStatus(r)) continue;
             Status s = parseStatus(r.value());
             if (s != null) onStatus(s);
         }
     }
 
     static boolean allDone() {
+        if (recovery.hasPendingRecovery()) return false;
         for (int b = 0; b < n; b++)
             if (!failed[b] && st[b][NUM_STEPS - 1] != StepState.DONE) return false;
         return true;
@@ -448,6 +460,7 @@ public class GreedyScheduler {
             System.exit(1);
         }
         redisReset();
+        recovery.restoreRecoveries();
 
         for (int s = 0; s < NUM_STEPS; s++)
             if (PLANT[s].count() > MAX_MACHINES) {
@@ -542,6 +555,7 @@ public class GreedyScheduler {
         t0 = Instant.now();
 
         while (!allDone()) {
+            hbPoll();
             for (int b = 0; b < n; b++)
                 for (int s = 0; s < NUM_STEPS; s++)
                     if (canStart(b, s)) sendStart(b, s);

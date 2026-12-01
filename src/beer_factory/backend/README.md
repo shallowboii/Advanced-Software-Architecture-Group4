@@ -8,6 +8,9 @@ The real plant has one machine of each type, except for 24
 `fermentation_maturation` tanks numbered 0 through 23. Kubernetes configuration
 and shared simulation-time setup are documented in `../deploy/README.md`.
 
+Both schedulers share `HeartbeatMonitor` and `SchedulerRecovery`.
+See [machine recovery](../deploy/README.md#machine-failure-and-recovery).
+
 ## Docker
 
 From `src/beer_factory`, build with one command; no host Java or Maven is needed:

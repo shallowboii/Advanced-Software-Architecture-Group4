@@ -6,6 +6,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
@@ -61,8 +62,7 @@ public class StarScheduler {
     static final String MQTT_CLIENT_ID = "brewery-scheduler-hb";
     static final String HEARTBEAT_TOPIC = "heartbeat";
     // Real time: machines send a heartbeat every 5 real seconds at any simulation speed.
-    static final long HEARTBEAT_TIMEOUT_NS =
-            java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+    static final long HEARTBEAT_TIMEOUT_NS = HeartbeatMonitor.TIMEOUT_NS;
     static final int MAX_HEARTBEATS = 64;
 
     static final String REDIS_HOST = env("REDIS_HOST", "localhost");
@@ -74,7 +74,7 @@ public class StarScheduler {
 
     static String topic(int s) { return TOPIC_PREFIX + "machine." + PLANT[s].name(); }
 
-    static KafkaProducer<String, byte[]> producer;
+    static Producer<String, byte[]> producer;
 
     static final int ID_BASE = Integer.parseInt(env("MACHINE_ID_BASE", "0"));
 
@@ -138,6 +138,7 @@ public class StarScheduler {
     static Instant t0;
 
     static final List<HbEntry> hbTab = new ArrayList<>();
+    static SchedulerRecovery recovery = newRecovery();
     static final ConcurrentLinkedQueue<Heartbeat> hbInbox = new ConcurrentLinkedQueue<>();
     static MqttClient hbClient;
 
@@ -252,11 +253,18 @@ public class StarScheduler {
         hbClient = null;
     }
 
+    static SchedulerRecovery newRecovery() {
+        return SchedulerRecovery.forPlant(PLANT, Step::name, Step::count, ID_BASE, TOPIC_PREFIX,
+                () -> redis, () -> producer, machine -> onStatus(new Status("ERROR",
+                        machine.type(), machine.id(), "", "E_HEARTBEAT", SchedulerRecovery.timeoutReason())));
+    }
+
     static void hbPoll() {
         Heartbeat heartbeat;
         while ((heartbeat = hbInbox.poll()) != null) {
             String name = parseHeartbeatName(heartbeat.payload());
             if (name.isEmpty()) continue;
+            recovery.heartbeat(name, heartbeat.receivedAtNanos());
 
             HbEntry e = null;
             for (HbEntry x : hbTab) if (x.name.equals(name)) { e = x; break; }
@@ -284,8 +292,9 @@ public class StarScheduler {
         for (HbEntry e : hbTab)
             if (!e.silent && nowNanos - e.lastSeenNanos >= HEARTBEAT_TIMEOUT_NS) {
                 e.silent = true;
-                err("heartbeat: %s silent for at least 30 seconds", e.name);
+                err("heartbeat: %s silent for at least %d seconds", e.name, HEARTBEAT_TIMEOUT_NS / 1_000_000_000L);
             }
+        recovery.poll(nowNanos);
     }
 
     // ---- model helper functions ------------------------------------------
@@ -296,7 +305,7 @@ public class StarScheduler {
     static int freeTank() {
         int free = 0;
         for (int t = 0; t < PLANT[TANK_STEP].count(); t++)
-            if (tanksStatus[t] == 0) free++;
+            if (tanksStatus[t] == 0 && recovery.available(PLANT[TANK_STEP].name(), t + ID_BASE)) free++;
         return free;
     }
 
@@ -330,13 +339,14 @@ public class StarScheduler {
 
     static int idleMachine(int s) {
         for (int m = 0; m < PLANT[s].count(); m++)
-            if (current[s][m] < 0) return m;
+            if (current[s][m] < 0 && recovery.available(PLANT[s].name(), m + ID_BASE)) return m;
         return -1;
     }
 
     static int selectFreeTank() {
         for (int t = 0; t < PLANT[TANK_STEP].count(); t++)
-            if (tanksStatus[t] == 0 && current[TANK_STEP][t] < 0) return t;
+            if (tanksStatus[t] == 0 && current[TANK_STEP][t] < 0
+                    && recovery.available(PLANT[TANK_STEP].name(), t + ID_BASE)) return t;
         return -1;
     }
 
@@ -473,13 +483,16 @@ public class StarScheduler {
     }
 
     static void pollKafka(KafkaConsumer<String, byte[]> cons) {
-        for (ConsumerRecord<String, byte[]> r : cons.poll(POLL_TIMEOUT)) {
+        for (ConsumerRecord<String, byte[]> r : recovery.pollKafka(cons, POLL_TIMEOUT)) {
+            hbPoll();
+            if (recovery.consumeStatus(r)) continue;
             Status s = parseStatus(r.value());
             if (s != null) onStatus(s);
         }
     }
 
     static boolean allDone() {
+        if (recovery.hasPendingRecovery()) return false;
         if (started < n) return false;
         for (int b = 0; b < n; b++)
             if (!failed[b] && st[b][NUM_STEPS - 1] != StepState.DONE) return false;
@@ -509,6 +522,7 @@ public class StarScheduler {
             System.exit(1);
         }
         redisReset();
+        recovery.restoreRecoveries();
 
         for (int s = 0; s < NUM_STEPS; s++)
             if (PLANT[s].count() > MAX_MACHINES) {
@@ -549,6 +563,7 @@ public class StarScheduler {
         boolean timedOut = false;
 
         while (!allDone()) {
+            hbPoll();
             fireEdges();
             pollKafka(cons);
             hbPoll();

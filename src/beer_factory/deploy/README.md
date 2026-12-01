@@ -121,13 +121,36 @@ mvn -f backend/pom.xml compile exec:java -Dexec.args="6"
 
 Schedulers convert simulated hours to real `duration_s` values for mocks. Real
 controllers scale their own process clocks using the same environment variable.
-MQTT heartbeats are sent immediately on the first update, then every **5 simulated
-seconds**, with a **30-simulated-second** silence timeout. To convert either
-duration to real seconds, multiply by `SECONDS_PER_SIM_HOUR / 3600`. At the default
-scale of `1`, these are approximately 1.389 ms and 8.333 ms; at `3600`, they are
-5 and 30 real seconds. Timers use subsecond precision; actual timing depends on
-CPU scheduling and I/O latency. MQTT connection keep-alive and heartbeat payload
-timestamps remain on real time.
+MQTT heartbeats are sent immediately on the first update, then every **5 real
+seconds**, independently of simulation speed.
+
+## Machine failure and recovery
+
+In `deploy/config/simulation.env`, injected through `machine-config`:
+
+```dotenv
+# Timeout = missed heartbeats * 5 real seconds, independent of simulation speed.
+HEARTBEAT_MISSED_LIMIT=6
+```
+
+Apply changes while idle using the backend Pod recreation steps above.
+
+```text
+Timeout           -> save TYPE-ID in Redis; fail active batch; block machine
+Heartbeat returns -> FLUSH
+IDLE after FLUSH  -> remove Redis marker; allow new work
+```
+
+Pending flushes survive scheduler restarts; batch scheduling state does not.
+Redis recovery errors stop production. The scheduler waits for pending cleanup
+before exiting.
+
+Inspect pending machines:
+
+```sh
+kubectl -n beer-factory exec redis-0 -- redis-cli SMEMBERS brewery:stale_machines
+# Example members: BOILING-0, FERMENTATION_MATURATION-23
+```
 
 ## Access services
 
