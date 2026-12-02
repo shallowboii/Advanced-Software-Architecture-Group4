@@ -1,6 +1,3 @@
-import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.producer.Producer;
-
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -9,9 +6,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
-/** Operator stops remain durable until explicitly resumed; ACK only confirms delivery. */
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.Producer;
+
 public final class StoppedMachines {
-    public record View(String machineType, int machineId, String status) {}
+    public record View(String machineType, int machineId, String status) {
+    }
+
     private final Set<MachineId> stopped = new LinkedHashSet<>();
     private final Map<MachineId, PendingMachineCommand> pending = new LinkedHashMap<>();
     private final RedisMachineSet store;
@@ -47,7 +48,8 @@ public final class StoppedMachines {
 
     public View resume(MachineId machine, HeartbeatMonitor monitor) {
         if (stopped.contains(machine)) {
-            if (pending.containsKey(machine) || !monitor.alive(machine) || !monitor.available(machine.type(), machine.id()))
+            if (pending.containsKey(machine) || !monitor.alive(machine)
+                    || !monitor.available(machine.type(), machine.id()))
                 throw new IllegalStateException("Wait for STOP_ACK, a live heartbeat and any pending FLUSH");
             store.remove(machine);
             stopped.remove(machine);
@@ -58,7 +60,8 @@ public final class StoppedMachines {
 
     public void acknowledge(MachineId machine, Wire.Msg message, ConsumerRecord<String, byte[]> record) {
         PendingMachineCommand command = pending.get(machine);
-        if (command == null) return; // Ignore old ACKs after confirmation or resume.
+        if (command == null)
+            return; // Ignore old ACKs after confirmation or resume.
         command.accept(message, record);
         if (command.acknowledged()) {
             pending.remove(machine);
@@ -74,14 +77,24 @@ public final class StoppedMachines {
             if (entry.getValue().acknowledged()) {
                 iterator.remove();
                 changed = true;
-            } else entry.getValue().send(producer, prefix, entry.getKey(), now);
+            } else
+                entry.getValue().send(producer, prefix, entry.getKey(), now);
         }
-        if (changed) refresh();
+        if (changed)
+            refresh();
     }
 
-    public boolean contains(MachineId machine) { return stopped.contains(machine); }
-    public boolean any() { return !stopped.isEmpty(); }
-    public List<View> snapshot() { return snapshot; }
+    public boolean contains(MachineId machine) {
+        return stopped.contains(machine);
+    }
+
+    public boolean any() {
+        return !stopped.isEmpty();
+    }
+
+    public List<View> snapshot() {
+        return snapshot;
+    }
 
     private View view(MachineId machine) {
         return new View(machine.type(), machine.id(), pending.containsKey(machine) ? "STOPPING" : "STOPPED");
@@ -89,7 +102,8 @@ public final class StoppedMachines {
 
     private void refresh() {
         List<View> views = new ArrayList<>();
-        for (MachineId machine : stopped) views.add(view(machine));
+        for (MachineId machine : stopped)
+            views.add(view(machine));
         snapshot = List.copyOf(views);
     }
 }

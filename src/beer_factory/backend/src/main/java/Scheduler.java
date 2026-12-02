@@ -1,16 +1,16 @@
-import org.apache.kafka.clients.consumer.Consumer;
-import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.producer.Producer;
-import org.apache.kafka.clients.producer.ProducerRecord;
-import redis.clients.jedis.Jedis;
-
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.function.IntFunction;
 import java.util.regex.Pattern;
 
-/** Shared batch lifecycle and broker loop; subclasses decide which work to start. */
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+
+import redis.clients.jedis.Jedis;
+
 public abstract class Scheduler {
     private static final int MAX_BATCHES = 100;
     private static final int DEFAULT_BATCHES = 6;
@@ -19,12 +19,17 @@ public abstract class Scheduler {
     protected static final int TANK_STEP = Plant.TANK_STEP;
     protected static final int MAX_MACHINES = Plant.MAX_MACHINES;
 
-    protected enum StepState { PENDING, SENT, RUNNING, DONE, FAILED }
+    protected enum StepState {
+        PENDING, SENT, RUNNING, DONE, FAILED
+    }
 
     protected static final class Batch {
         protected final int id;
         protected int tank = -1;
-        private Batch(int id) { this.id = id; }
+
+        private Batch(int id) {
+            this.id = id;
+        }
     }
 
     protected final int n;
@@ -47,9 +52,12 @@ public abstract class Scheduler {
         batches = new Batch[n];
         st = new StepState[n][NUM_STEPS];
         failed = new boolean[n];
-        for (int batch = 0; batch < n; batch++) batches[batch] = new Batch(batch + 1);
-        for (StepState[] row : st) Arrays.fill(row, StepState.PENDING);
-        for (int[] row : current) Arrays.fill(row, -1);
+        for (int batch = 0; batch < n; batch++)
+            batches[batch] = new Batch(batch + 1);
+        for (StepState[] row : st)
+            Arrays.fill(row, StepState.PENDING);
+        for (int[] row : current)
+            Arrays.fill(row, -1);
         recovery = SchedulerRecovery.forPlant(PLANT, Plant.Step::name, Plant.Step::count,
                 BackendConfig.ID_BASE, BackendConfig.TOPIC_PREFIX, () -> redis, () -> producer,
                 (machine, code, reason) -> onStatus(new Wire.Msg("ERROR", machine.type(), machine.id(),
@@ -59,8 +67,9 @@ public abstract class Scheduler {
     protected abstract void schedule();
 
     protected int simHour() {
-        return startedAt == null ? 0 : (int) (Duration.between(startedAt, Instant.now()).toSeconds()
-                / BackendConfig.SECONDS_PER_SIM_HOUR);
+        return startedAt == null ? 0
+                : (int) (Duration.between(startedAt, Instant.now()).toSeconds()
+                        / BackendConfig.SECONDS_PER_SIM_HOUR);
     }
 
     protected void log(String format, Object... args) {
@@ -73,7 +82,8 @@ public abstract class Scheduler {
 
     protected int idleMachine(int step) {
         for (int machine = 0; machine < PLANT[step].count(); machine++)
-            if (current[step][machine] < 0 && available(step, machine)) return machine;
+            if (current[step][machine] < 0 && available(step, machine))
+                return machine;
         return -1;
     }
 
@@ -95,18 +105,23 @@ public abstract class Scheduler {
 
     protected void onStatus(Wire.Msg message) {
         String type = message.type();
-        if (!type.equals("IDLE") && !type.equals("RUNNING") && !type.equals("ERROR")) return;
+        if (!"IDLE".equals(type) && !"RUNNING".equals(type) && !"ERROR".equals(type))
+            return;
         int step = Plant.stepOf(message.machineType());
         int machine = message.machineId() - BackendConfig.ID_BASE;
-        if (step < 0 || machine < 0 || machine >= PLANT[step].count()) return;
+        if (step < 0 || machine < 0 || machine >= PLANT[step].count())
+            return;
         int batch = current[step][machine];
-        if (batch < 0) return;
+        if (batch < 0)
+            return;
         int batchId = batches[batch].id;
-        if (!message.batchId().isEmpty() && !message.batchId().equals("batch" + batchId)) return;
+        if (!message.batchId().isEmpty() && !("batch" + batchId).equals(message.batchId()))
+            return;
 
         switch (type) {
             case "RUNNING" -> {
-                if (st[batch][step] != StepState.SENT) return;
+                if (st[batch][step] != StepState.SENT)
+                    return;
                 st[batch][step] = StepState.RUNNING;
                 log("%-16s machine %d running (batch %d)", PLANT[step].name(), machine + 1, batchId);
                 store.started(step, machine, batchId, simHour());
@@ -117,13 +132,16 @@ public abstract class Scheduler {
                 stepRunning(batch, step, machine);
             }
             case "IDLE" -> {
-                if (st[batch][step] != StepState.RUNNING) return;
+                if (st[batch][step] != StepState.RUNNING)
+                    return;
                 st[batch][step] = StepState.DONE;
                 current[step][machine] = -1;
                 log("%-16s machine %d done (batch %d)", PLANT[step].name(), machine + 1, batchId);
                 store.done(step);
-                if (step == TANK_STEP) log("tank %d is free", machine + 1);
-                if (step == NUM_STEPS - 1) log("batch %d is finished", batchId);
+                if (step == TANK_STEP)
+                    log("tank %d is free", machine + 1);
+                if (step == NUM_STEPS - 1)
+                    log("batch %d is finished", batchId);
                 stepDone(batch, step, machine);
             }
             case "ERROR" -> {
@@ -138,15 +156,23 @@ public abstract class Scheduler {
         }
     }
 
-    protected void stepRunning(int batch, int step, int machine) {}
-    protected void stepDone(int batch, int step, int machine) {}
-    protected void batchFailed(int batch) {}
+    protected void stepRunning(int batch, int step, int machine) {
+    }
 
-    protected void pollHeartbeats() { heartbeats.poll(recovery, store); }
+    protected void stepDone(int batch, int step, int machine) {
+    }
+
+    protected void batchFailed(int batch) {
+    }
+
+    protected void pollHeartbeats() {
+        heartbeats.poll(recovery, store);
+    }
 
     protected void consume(ConsumerRecord<String, byte[]> record) {
         Wire.Msg message = Wire.decode(record.value());
-        if (!recovery.consumeStatus(record, message)) onStatus(message);
+        if (!recovery.consumeStatus(record, message))
+            onStatus(message);
     }
 
     protected void pollKafka(Consumer<String, byte[]> consumer) {
@@ -157,13 +183,16 @@ public abstract class Scheduler {
     }
 
     protected boolean allDone() {
-        if (started < n || recovery.hasPendingRecovery()) return false;
+        if (started < n || recovery.hasPendingRecovery())
+            return false;
         for (int batch = 0; batch < n; batch++)
-            if (!failed[batch] && st[batch][NUM_STEPS - 1] != StepState.DONE) return false;
+            if (!failed[batch] && st[batch][NUM_STEPS - 1] != StepState.DONE)
+                return false;
         return true;
     }
 
-    protected void printPlan() {}
+    protected void printPlan() {
+    }
 
     protected void printSummary(int failures) {
         System.out.printf("%nActual: %d hours, batches started: %d, failed batches: %d%n",
@@ -171,6 +200,7 @@ public abstract class Scheduler {
     }
 
     public int run() {
+        PostgresDatabase.initialize();
         try (Jedis connection = BackendConfig.redis()) {
             redis = connection;
             redis.ping();
@@ -178,8 +208,8 @@ public abstract class Scheduler {
             recovery.restoreRecoveries();
             printPlan();
             try (var kafkaProducer = BackendConfig.producer();
-                 var consumer = BackendConfig.consumer("brewery-scheduler");
-                 var mqtt = heartbeats) {
+                    var consumer = BackendConfig.consumer("brewery-scheduler");
+                    var mqtt = heartbeats) {
                 producer = kafkaProducer;
                 consumer.subscribe(Pattern.compile("^" + Pattern.quote(BackendConfig.TOPIC_PREFIX) + "machine\\..+"));
                 mqtt.connect();
@@ -196,7 +226,9 @@ public abstract class Scheduler {
                     pollHeartbeats();
                 }
                 int failures = 0;
-                for (boolean failure : failed) if (failure) failures++;
+                for (boolean failure : failed)
+                    if (failure)
+                        failures++;
                 printSummary(failures);
                 return failures > 0 ? 1 : 0;
             }

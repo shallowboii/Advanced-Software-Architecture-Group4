@@ -1,10 +1,3 @@
-import org.apache.kafka.clients.admin.AdminClient;
-import org.apache.kafka.clients.admin.NewTopic;
-import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.producer.Producer;
-import org.apache.kafka.clients.producer.ProducerRecord;
-import org.apache.kafka.common.errors.TopicExistsException;
-
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -18,15 +11,26 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.TopicExistsException;
+
 /**
- * Simulates five single machines and tank IDs 0..23 (MACHINE_ID_BASE overrides 0).
+ * Simulates five single machines and tank IDs 0..23 (MACHINE_ID_BASE overrides
+ * 0).
  * Run instead of real controllers, before starting either Java scheduler:
- *   mvn -q compile exec:java -Dexec.mainClass=MockMachines
- *   mvn -q compile exec:java -Dexec.mainClass=MockMachines -Dexec.args="--fail batch2:boiling"
- * Commands and statuses use the same C-compatible binary format as real machines.
+ * mvn -q compile exec:java -Dexec.mainClass=MockMachines
+ * mvn -q compile exec:java -Dexec.mainClass=MockMachines -Dexec.args="--fail
+ * batch2:boiling"
+ * Commands and statuses use the same C-compatible binary format as real
+ * machines.
  */
 public class MockMachines {
-    private MockMachines() {}
+    private MockMachines() {
+    }
 
     protected static final Map<String, String> busy = new ConcurrentHashMap<>();
     protected static Producer<String, byte[]> producer;
@@ -37,25 +41,29 @@ public class MockMachines {
     }
 
     private static void status(String type, String machineType, int id, String batch,
-                       String code, String reason) {
+            String code, String reason) {
         producer.send(new ProducerRecord<>(BackendConfig.topic(machineType), String.valueOf(id),
                 Wire.encodeStatus(type, machineType, id, batch, code, reason)),
                 (metadata, error) -> {
-                    if (error != null) System.err.println("Mock status delivery failed: " + error);
+                    if (error != null)
+                        System.err.println("Mock status delivery failed: " + error);
                 });
     }
 
     public static void handleCommand(String sourceTopic, byte[] payload,
-                               ScheduledExecutorService timer, Set<String> failAt) {
+            ScheduledExecutorService timer, Set<String> failAt) {
         Wire.Msg msg = Wire.decode(payload);
-        if (msg == null || !msg.type().equals("START")) return;
+        if (msg == null || !"START".equals(msg.type()))
+            return;
         String type = msg.machineType();
         int step = Plant.stepOf(type);
-        if (step < 0 || !sourceTopic.equals(BackendConfig.topic(type))) return;
+        if (step < 0 || !sourceTopic.equals(BackendConfig.topic(type)))
+            return;
         int id = msg.machineId();
         long index = (long) id - BackendConfig.ID_BASE;
         int count = Plant.STEPS[step].count();
-        if (index < 0 || index >= count) return;
+        if (index < 0 || index >= count)
+            return;
         String batch = msg.batchId();
         double duration = msg.durationSeconds();
         if (!Double.isFinite(duration) || duration <= 0 || duration * 1000000000 >= Long.MAX_VALUE) {
@@ -66,8 +74,10 @@ public class MockMachines {
         String active = busy.putIfAbsent(key, batch);
         if (active != null) {
             // A repeated START must not schedule a second completion.
-            if (active.equals(batch)) status("RUNNING", type, id, batch, "", "");
-            else status("ERROR", type, id, batch, "E_BUSY", "machine already holds " + active);
+            if (active.equals(batch))
+                status("RUNNING", type, id, batch, "", "");
+            else
+                status("ERROR", type, id, batch, "E_BUSY", "machine already holds " + active);
             return;
         }
 
@@ -88,15 +98,18 @@ public class MockMachines {
     public static void main(String[] args) throws Exception {
         Set<String> failAt = new HashSet<>();
         for (int i = 0; i < args.length; i++) {
-            if (args[i].equals("--fail") && i + 1 < args.length) failAt.add(args[++i]);
-            else throw new IllegalArgumentException("Usage: MockMachines [--fail batch2:boiling]");
+            if ("--fail".equals(args[i]) && i + 1 < args.length)
+                failAt.add(args[++i]);
+            else
+                throw new IllegalArgumentException("Usage: MockMachines [--fail batch2:boiling]");
         }
 
         createTopics();
         producer = BackendConfig.producer();
         try (var cons = BackendConfig.consumer("mock-machines")) {
             cons.subscribe(Arrays.stream(Plant.STEPS).map(step -> BackendConfig.topic(step.name())).toList());
-            while (cons.assignment().isEmpty()) cons.poll(Duration.ofMillis(200));
+            while (cons.assignment().isEmpty())
+                cons.poll(Duration.ofMillis(200));
             cons.poll(Duration.ofMillis(200));
 
             t0 = Instant.now();
@@ -123,13 +136,16 @@ public class MockMachines {
     }
 
     private static void createTopics() throws Exception {
-        try (AdminClient admin = AdminClient.create(Map.<String, Object>of("bootstrap.servers", BackendConfig.BROKERS))) {
+        try (AdminClient admin = AdminClient
+                .create(Map.<String, Object>of("bootstrap.servers", BackendConfig.BROKERS))) {
             List<NewTopic> topics = Arrays.stream(Plant.STEPS)
                     .map(step -> new NewTopic(BackendConfig.topic(step.name()), 1, (short) 1)).toList();
             for (var result : admin.createTopics(topics).values().values()) {
-                try { result.get(); }
-                catch (ExecutionException error) {
-                    if (!(error.getCause() instanceof TopicExistsException)) throw error;
+                try {
+                    result.get();
+                } catch (ExecutionException error) {
+                    if (!(error.getCause() instanceof TopicExistsException))
+                        throw error;
                 }
             }
         }

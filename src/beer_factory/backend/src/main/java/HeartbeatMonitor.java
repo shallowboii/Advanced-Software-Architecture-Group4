@@ -1,13 +1,13 @@
-import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.producer.Producer;
-import redis.clients.jedis.Jedis;
-
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** Scheduler-thread heartbeat tracking and durable stale-batch cleanup. */
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.Producer;
+
+import redis.clients.jedis.Jedis;
+
 public final class HeartbeatMonitor {
     public static final long INTERVAL_NS = 5_000_000_000L;
     public static final int MISSED_LIMIT = parseMissedLimit(System.getenv("HEARTBEAT_MISSED_LIMIT"));
@@ -20,7 +20,10 @@ public final class HeartbeatMonitor {
         private long lastSeen;
         private boolean silent;
         private PendingMachineCommand command;
-        private Entry(MachineId machine) { this.machine = machine; }
+
+        private Entry(MachineId machine) {
+            this.machine = machine;
+        }
     }
 
     private final Map<String, Entry> entries = new LinkedHashMap<>();
@@ -30,7 +33,7 @@ public final class HeartbeatMonitor {
     private final RedisMachineSet stale;
 
     public HeartbeatMonitor(Map<String, MachineId> catalog, String topicPrefix,
-                     long timeout, Consumer<MachineId> onTimeout, Supplier<Jedis> redis) {
+            long timeout, Consumer<MachineId> onTimeout, Supplier<Jedis> redis) {
         this.topicPrefix = topicPrefix;
         this.timeout = timeout;
         this.onTimeout = onTimeout;
@@ -39,12 +42,14 @@ public final class HeartbeatMonitor {
     }
 
     public static int parseMissedLimit(String value) {
-        if (value == null || value.isEmpty()) return 6;
+        if (value == null || value.isEmpty())
+            return 6;
         try {
             int count = Integer.parseInt(value);
             if (count > 0 && value.matches("[0-9]+") && count <= Long.MAX_VALUE / INTERVAL_NS)
                 return count;
-        } catch (NumberFormatException ignored) { }
+        } catch (NumberFormatException ignored) {
+        }
         throw new IllegalArgumentException("HEARTBEAT_MISSED_LIMIT must be an integer from 1 to "
                 + Long.MAX_VALUE / INTERVAL_NS);
     }
@@ -58,11 +63,15 @@ public final class HeartbeatMonitor {
 
     public boolean heartbeat(String name, long receivedAt) {
         Entry e = entries.get(name);
-        if (e == null) return false;
+        if (e == null)
+            return false;
         // A gap must still be detected when both observations waited in the inbox.
-        if (e.seen && !e.silent && receivedAt - e.lastSeen >= timeout) expire(e);
-        if (!e.seen) System.out.printf("heartbeat: first one from %s%n", name);
-        else if (e.silent) System.out.printf("heartbeat: %s is back; FLUSH required%n", name);
+        if (e.seen && !e.silent && receivedAt - e.lastSeen >= timeout)
+            expire(e);
+        if (!e.seen)
+            System.out.printf("heartbeat: first one from %s%n", name);
+        else if (e.silent)
+            System.out.printf("heartbeat: %s is back; FLUSH required%n", name);
         e.seen = true;
         e.lastSeen = receivedAt;
         e.silent = false;
@@ -71,7 +80,8 @@ public final class HeartbeatMonitor {
 
     public void expire(long now) {
         for (Entry e : entries.values())
-            if (e.seen && !e.silent && now - e.lastSeen >= timeout) expire(e);
+            if (e.seen && !e.silent && now - e.lastSeen >= timeout)
+                expire(e);
     }
 
     private void expire(Entry e) {
@@ -88,9 +98,12 @@ public final class HeartbeatMonitor {
 
     public void flushRecovered(Producer<String, byte[]> producer, long now) {
         for (Entry e : entries.values()) {
-            if (e.command == null || e.silent) continue;
-            if (e.command.acknowledged()) complete(e);
-            else e.command.send(producer, topicPrefix, e.machine, now);
+            if (e.command == null || e.silent)
+                continue;
+            if (e.command.acknowledged())
+                complete(e);
+            else
+                e.command.send(producer, topicPrefix, e.machine, now);
         }
     }
 
@@ -106,10 +119,12 @@ public final class HeartbeatMonitor {
 
     public boolean recoveryStatus(String type, int id, String status, ConsumerRecord<String, byte[]> record) {
         Entry e = entries.get(new MachineId(type, id).name());
-        if (e == null || e.command == null) return false;
+        if (e == null || e.command == null)
+            return false;
         if (!e.silent) {
             e.command.accept(status, "", record);
-            if (e.command.acknowledged()) complete(e);
+            if (e.command.acknowledged())
+                complete(e);
         }
         return true;
     }

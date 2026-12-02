@@ -1,19 +1,24 @@
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.Properties;
+import java.util.UUID;
+
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
+
 import redis.clients.jedis.DefaultJedisClientConfig;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.Jedis;
 
-import java.time.Duration;
-import java.util.Properties;
-import java.util.UUID;
-
 public final class BackendConfig {
-    private BackendConfig() {}
+    private BackendConfig() {
+    }
 
     public static final String BROKERS = env("KAFKA_BROKERS", "localhost:9092");
     public static final String TOPIC_PREFIX = env("TOPIC_PREFIX", "asaat67.");
@@ -27,7 +32,19 @@ public final class BackendConfig {
         return value == null || value.isBlank() ? fallback : value;
     }
 
-    public static String topic(String type) { return TOPIC_PREFIX + "machine." + type; }
+    public static String topic(String type) {
+        return TOPIC_PREFIX + "machine." + type;
+    }
+
+    public static Connection postgres() throws SQLException {
+        Properties properties = new Properties();
+        properties.setProperty("user", env("POSTGRES_USER", "app"));
+        properties.setProperty("password", env("POSTGRES_PASSWORD", ""));
+        properties.setProperty("connectTimeout", "5");
+        properties.setProperty("socketTimeout", "60");
+        return DriverManager.getConnection(env("POSTGRES_JDBC_URL",
+                "jdbc:postgresql://localhost:5432/app"), properties);
+    }
 
     public static KafkaProducer<String, byte[]> producer() {
         Properties properties = new Properties();
@@ -50,7 +67,8 @@ public final class BackendConfig {
         var config = DefaultJedisClientConfig.builder()
                 .ssl(Boolean.parseBoolean(env("REDIS_TLS", "false")));
         String password = env("REDIS_PASSWORD", "");
-        if (!password.isEmpty()) config.user(env("REDIS_USERNAME", "default")).password(password);
+        if (!password.isEmpty())
+            config.user(env("REDIS_USERNAME", "default")).password(password);
         return new Jedis(new HostAndPort(env("REDIS_HOST", "localhost"),
                 Integer.parseInt(env("REDIS_PORT", "6379"))), config.build());
     }

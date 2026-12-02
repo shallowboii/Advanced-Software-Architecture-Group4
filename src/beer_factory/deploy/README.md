@@ -34,6 +34,17 @@ sudo k3s ctr images import /tmp/beer-factory-images.tar
 
 ## Deploy
 
+### Install operators
+Your cluster must be running already.
+
+Install CloudNativePG's Resources:
+```sh
+kubectl apply --server-side -f \
+    https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/main/releases/cnpg-1.31.0-rc1.yaml
+````
+
+### Start
+
 Use the same manifests for minikube and k3s:
 
 ```sh

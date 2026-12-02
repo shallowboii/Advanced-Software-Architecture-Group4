@@ -1,15 +1,16 @@
-import redis.clients.jedis.Jedis;
-
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 
-/** Best-effort reporting; durable STOP/FLUSH markers use RedisMachineSet. */
+import redis.clients.jedis.Jedis;
+
 public final class SchedulerStore {
     private final Supplier<Jedis> redis;
 
-    public SchedulerStore(Supplier<Jedis> redis) { this.redis = redis; }
+    public SchedulerStore(Supplier<Jedis> redis) {
+        this.redis = redis;
+    }
 
     public void reset() {
         write("reset", () -> redis.get().del("brewery:last_started", "brewery:last_done_type",
@@ -57,7 +58,10 @@ public final class SchedulerStore {
     }
 
     private void write(String operation, Runnable action) {
-        try { action.run(); }
-        catch (RuntimeException ex) { System.err.println("Redis " + operation + " failed: " + ex.getMessage()); }
+        try {
+            action.run();
+        } catch (RuntimeException ex) {
+            System.err.println("Redis " + operation + " failed: " + ex.getMessage());
+        }
     }
 }

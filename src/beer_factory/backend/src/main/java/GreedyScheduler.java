@@ -1,8 +1,9 @@
 import java.util.Arrays;
 
-/** Reserves a tank before releasing each batch into the brewhouse. */
 public class GreedyScheduler extends Scheduler {
-    private record Plan(int[] machines, int[] starts, int finish) {}
+    private record Plan(int[] machines, int[] starts, int finish) {
+    }
+
     private final Plan[] plans;
     protected final int[] tankOwner = new int[MAX_MACHINES];
 
@@ -21,7 +22,8 @@ public class GreedyScheduler extends Scheduler {
             int ready = previousTankEntry;
             int tank = 0;
             for (int machine = 1; machine < PLANT[TANK_STEP].count(); machine++)
-                if (freeAt[TANK_STEP][machine] < freeAt[TANK_STEP][tank]) tank = machine;
+                if (freeAt[TANK_STEP][machine] < freeAt[TANK_STEP][tank])
+                    tank = machine;
             ready = Math.max(ready, freeAt[TANK_STEP][tank]);
             int[] machines = new int[NUM_STEPS];
             int[] starts = new int[NUM_STEPS];
@@ -44,7 +46,8 @@ public class GreedyScheduler extends Scheduler {
 
     protected int freeTank() {
         for (int machine = 0; machine < PLANT[TANK_STEP].count(); machine++)
-            if (tankOwner[machine] < 0 && available(TANK_STEP, machine)) return machine;
+            if (tankOwner[machine] < 0 && available(TANK_STEP, machine))
+                return machine;
         return -1;
     }
 
@@ -53,28 +56,37 @@ public class GreedyScheduler extends Scheduler {
     }
 
     private boolean canStart(int batch, int step) {
-        if (failed[batch] || st[batch][step] != StepState.PENDING) return false;
-        if (step > 0 && st[batch][step - 1] != StepState.DONE) return false;
+        if (failed[batch] || st[batch][step] != StepState.PENDING)
+            return false;
+        if (step > 0 && st[batch][step - 1] != StepState.DONE)
+            return false;
         if (step == 0) {
             int previous = batch - 1;
-            while (previous >= 0 && failed[previous]) previous--;
+            while (previous >= 0 && failed[previous])
+                previous--;
             if (previous >= 0 && st[previous][TANK_STEP] != StepState.RUNNING
-                    && st[previous][TANK_STEP] != StepState.DONE) return false;
-            if (freeTank() < 0) return false;
+                    && st[previous][TANK_STEP] != StepState.DONE)
+                return false;
+            if (freeTank() < 0)
+                return false;
         }
         int machine = machine(batch, step);
-        if (!available(step, machine) || current[step][machine] >= 0) return false;
+        if (!available(step, machine) || current[step][machine] >= 0)
+            return false;
         if (step != TANK_STEP)
             for (int previous = 0; previous < batch; previous++)
                 if (!failed[previous] && machine(previous, step) == machine
-                        && st[previous][step] != StepState.DONE) return false;
+                        && st[previous][step] != StepState.DONE)
+                    return false;
         return true;
     }
 
-    @Override protected void schedule() {
+    @Override
+    protected void schedule() {
         for (int batch = 0; batch < n; batch++)
             for (int step = 0; step < NUM_STEPS; step++) {
-                if (!canStart(batch, step)) continue;
+                if (!canStart(batch, step))
+                    continue;
                 if (step == 0) {
                     int tank = freeTank();
                     tankOwner[tank] = batch;
@@ -85,20 +97,25 @@ public class GreedyScheduler extends Scheduler {
             }
     }
 
-    @Override protected void stepDone(int batch, int step, int machine) {
-        if (step == TANK_STEP) tankOwner[machine] = -1;
+    @Override
+    protected void stepDone(int batch, int step, int machine) {
+        if (step == TANK_STEP)
+            tankOwner[machine] = -1;
     }
 
-    @Override protected void batchFailed(int batch) {
+    @Override
+    protected void batchFailed(int batch) {
         for (int machine = 0; machine < tankOwner.length; machine++)
-            if (tankOwner[machine] == batch) tankOwner[machine] = -1;
+            if (tankOwner[machine] == batch)
+                tankOwner[machine] = -1;
     }
 
     public int plannedMakespan() {
         return Arrays.stream(plans).mapToInt(Plan::finish).max().orElse(0);
     }
 
-    @Override protected void printPlan() {
+    @Override
+    protected void printPlan() {
         System.out.println("Planned tank assignment (real tanks are picked at run time):");
         for (int batch = 0; batch < n; batch++) {
             Plan plan = plans[batch];
@@ -108,10 +125,13 @@ public class GreedyScheduler extends Scheduler {
         System.out.println();
     }
 
-    @Override protected void printSummary(int failures) {
+    @Override
+    protected void printSummary(int failures) {
         System.out.printf("%nPlanned makespan: %d hours, actual: %d hours, failed batches: %d%n",
                 plannedMakespan(), simHour(), failures);
     }
 
-    public static void main(String[] args) { launch(args, GreedyScheduler::new); }
+    public static void main(String[] args) {
+        launch(args, GreedyScheduler::new);
+    }
 }

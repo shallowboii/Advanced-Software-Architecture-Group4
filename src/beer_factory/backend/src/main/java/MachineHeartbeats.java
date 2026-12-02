@@ -1,3 +1,7 @@
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken;
 import org.eclipse.paho.client.mqttv3.MqttCallback;
 import org.eclipse.paho.client.mqttv3.MqttClient;
@@ -5,13 +9,10 @@ import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.concurrent.ConcurrentLinkedQueue;
-
-/** MQTT callbacks enqueue observations; only the scheduler thread changes recovery state. */
 public final class MachineHeartbeats implements AutoCloseable {
-    private record Observation(byte[] payload, Instant receivedAt, long receivedAtNanos) {}
+    private record Observation(byte[] payload, Instant receivedAt, long receivedAtNanos) {
+    }
+
     private final ConcurrentLinkedQueue<Observation> inbox = new ConcurrentLinkedQueue<>();
     private MqttClient client;
 
@@ -21,7 +22,8 @@ public final class MachineHeartbeats implements AutoCloseable {
             return "";
         }
         int length = 0;
-        while (length < 31 && payload[4 + length] != 0) length++;
+        while (length < 31 && payload[4 + length] != 0)
+            length++;
         return new String(payload, 4, length, StandardCharsets.US_ASCII);
     }
 
@@ -33,7 +35,8 @@ public final class MachineHeartbeats implements AutoCloseable {
         Observation observation;
         while ((observation = inbox.poll()) != null) {
             String name = decode(observation.payload());
-            if (name.isEmpty()) continue;
+            if (name.isEmpty())
+                continue;
             recovery.heartbeat(name, observation.receivedAtNanos());
             store.heartbeat(name, observation.receivedAt());
         }
@@ -45,13 +48,19 @@ public final class MachineHeartbeats implements AutoCloseable {
             client = new MqttClient(BackendConfig.env("MQTT_URI", "tcp://localhost:1883"),
                     "brewery-scheduler-hb", new MemoryPersistence());
             client.setCallback(new MqttCallback() {
-                @Override public void connectionLost(Throwable cause) {
+                @Override
+                public void connectionLost(Throwable cause) {
                     System.err.println("MQTT: connection lost, heartbeats disabled");
                 }
-                @Override public void messageArrived(String topic, MqttMessage message) {
+
+                @Override
+                public void messageArrived(String topic, MqttMessage message) {
                     receive(message.getPayload(), Instant.now(), System.nanoTime());
                 }
-                @Override public void deliveryComplete(IMqttDeliveryToken token) {}
+
+                @Override
+                public void deliveryComplete(IMqttDeliveryToken token) {
+                }
             });
             MqttConnectOptions options = new MqttConnectOptions();
             options.setCleanSession(true);
@@ -67,12 +76,17 @@ public final class MachineHeartbeats implements AutoCloseable {
         }
     }
 
-    @Override public void close() {
-        if (client == null) return;
+    @Override
+    public void close() {
+        if (client == null)
+            return;
         try {
-            if (client.isConnected()) client.disconnect();
+            if (client.isConnected())
+                client.disconnect();
             client.close();
-        } catch (Exception ex) { System.err.println("MQTT close failed: " + ex.getMessage()); }
+        } catch (Exception ex) {
+            System.err.println("MQTT close failed: " + ex.getMessage());
+        }
         client = null;
     }
 }

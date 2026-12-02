@@ -1,8 +1,3 @@
-import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.consumer.ConsumerRecords;
-import org.apache.kafka.clients.producer.Producer;
-import redis.clients.jedis.Jedis;
-
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -15,10 +10,20 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 
-/** Integrates durable machine recovery with any scheduler's plant and error handling. */
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.producer.Producer;
+
+import redis.clients.jedis.Jedis;
+
 public final class SchedulerRecovery {
-    public interface InterruptionHandler { public void interrupt(MachineId machine, String code, String reason); }
-    private record Request(String action, String type, int id, CompletableFuture<StoppedMachines.View> result) {}
+    public interface InterruptionHandler {
+        public void interrupt(MachineId machine, String code, String reason);
+    }
+
+    private record Request(String action, String type, int id, CompletableFuture<StoppedMachines.View> result) {
+    }
+
     public final HeartbeatMonitor monitor;
     private final Supplier<Producer<String, byte[]>> producer;
     private final Set<String> topics;
@@ -29,8 +34,8 @@ public final class SchedulerRecovery {
     private final ConcurrentLinkedQueue<Request> requests = new ConcurrentLinkedQueue<>();
 
     private SchedulerRecovery(HeartbeatMonitor monitor, Supplier<Producer<String, byte[]>> producer,
-                              Set<String> topics, Map<String, MachineId> catalog, String topicPrefix,
-                              StoppedMachines stops) {
+            Set<String> topics, Map<String, MachineId> catalog, String topicPrefix,
+            StoppedMachines stops) {
         this.monitor = monitor;
         this.producer = producer;
         this.topics = topics;
@@ -40,13 +45,15 @@ public final class SchedulerRecovery {
     }
 
     public static <S> SchedulerRecovery forPlant(S[] plant, Function<S, String> type, ToIntFunction<S> count,
-                                         int idBase, String topicPrefix, Supplier<Jedis> redis,
-                                         Supplier<Producer<String, byte[]>> producer,
-                                         InterruptionHandler interrupt) {
+            int idBase, String topicPrefix, Supplier<Jedis> redis,
+            Supplier<Producer<String, byte[]>> producer,
+            InterruptionHandler interrupt) {
         Map<String, Integer> counts = new LinkedHashMap<>();
-        for (S step : plant) counts.put(type.apply(step), count.applyAsInt(step));
+        for (S step : plant)
+            counts.put(type.apply(step), count.applyAsInt(step));
         Set<String> topics = new HashSet<>();
-        for (String name : counts.keySet()) topics.add(topicPrefix + "machine." + name);
+        for (String name : counts.keySet())
+            topics.add(topicPrefix + "machine." + name);
         Map<String, MachineId> catalog = MachineId.catalog(counts, idBase);
         StoppedMachines stops = new StoppedMachines(
                 new RedisMachineSet(RedisMachineSet.STOPPED, redis, catalog),
@@ -83,12 +90,14 @@ public final class SchedulerRecovery {
             org.apache.kafka.clients.consumer.Consumer<String, byte[]> consumer, Duration timeout) {
         ConsumerRecords<String, byte[]> records = consumer.poll(timeout);
         Set<String> assignedTopics = new HashSet<>();
-        for (var partition : consumer.assignment()) assignedTopics.add(partition.topic());
+        for (var partition : consumer.assignment())
+            assignedTopics.add(partition.topic());
         consumerReady = assignedTopics.containsAll(topics);
         if (consumerReady) {
             // subscribe() alone does not establish a read position. With reset=latest,
             // sending FLUSH earlier can put its IDLE reply before the initial position.
-            for (var partition : consumer.assignment()) consumer.position(partition);
+            for (var partition : consumer.assignment())
+                consumer.position(partition);
         }
         return records;
     }
@@ -102,18 +111,21 @@ public final class SchedulerRecovery {
     }
 
     public boolean consumeStatus(ConsumerRecord<String, byte[]> record, Wire.Msg message) {
-        if (message == null) return true;
+        if (message == null)
+            return true;
         MachineId machine = findMachine(message.machineType(), message.machineId());
-        if (machine == null || !record.topic().equals(topicPrefix + "machine." + machine.type())) return true;
-        if (message.type().equals("STOP")) {
+        if (machine == null || !(topicPrefix + "machine." + machine.type()).equals(record.topic()))
+            return true;
+        if ("STOP".equals(message.type())) {
             stops.stop(machine);
             return true;
         }
-        if (message.type().equals("STOP_ACK")) {
+        if ("STOP_ACK".equals(message.type())) {
             stops.acknowledge(machine, message, record);
             return true;
         }
-        if (monitor.recoveryStatus(message.machineType(), message.machineId(), message.type(), record)) return true;
+        if (monitor.recoveryStatus(message.machineType(), message.machineId(), message.type(), record))
+            return true;
         return stops.contains(machine);
     }
 
@@ -133,7 +145,8 @@ public final class SchedulerRecovery {
         while ((request = requests.poll()) != null) {
             try {
                 MachineId machine = findMachine(request.type(), request.id());
-                if (machine == null) throw new IllegalArgumentException("Unknown machine");
+                if (machine == null)
+                    throw new IllegalArgumentException("Unknown machine");
                 var result = switch (request.action()) {
                     case "stop" -> stops.stop(machine);
                     case "resume" -> stops.resume(machine, monitor);
