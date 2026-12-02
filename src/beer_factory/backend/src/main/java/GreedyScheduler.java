@@ -85,7 +85,7 @@ public class GreedyScheduler extends Scheduler {
     protected void schedule() {
         for (int batch = 0; batch < n; batch++)
             for (int step = 0; step < NUM_STEPS; step++) {
-                if (!canStart(batch, step))
+                if (!canStart(batch, step) || !sendStart(batch, step, machine(batch, step)))
                     continue;
                 if (step == 0) {
                     int tank = freeTank();
@@ -93,7 +93,6 @@ public class GreedyScheduler extends Scheduler {
                     batches[batch].tank = tank;
                     log("batch %d reserves tank %d", batches[batch].id, tank + 1);
                 }
-                sendStart(batch, step, machine(batch, step));
             }
     }
 

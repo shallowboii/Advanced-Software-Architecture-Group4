@@ -1,3 +1,4 @@
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -40,6 +41,7 @@ public abstract class Scheduler {
     protected final int[][] current = new int[NUM_STEPS][MAX_MACHINES];
     protected Producer<String, byte[]> producer;
     protected Jedis redis;
+    protected InventoryService inventory;
     private Instant startedAt;
     protected final SchedulerStore store = new SchedulerStore(() -> redis);
     protected final MachineHeartbeats heartbeats = new MachineHeartbeats();
@@ -91,7 +93,9 @@ public abstract class Scheduler {
         return (double) PLANT[step].durationHours() * BackendConfig.SECONDS_PER_SIM_HOUR;
     }
 
-    protected void sendStart(int batch, int step, int machine) {
+    protected boolean sendStart(int batch, int step, int machine) {
+        if (!inventoryAllowsStart(step))
+            return false;
         String batchId = "batch" + batches[batch].id;
         int machineId = machine + BackendConfig.ID_BASE;
         byte[] payload = Wire.encodeStart(PLANT[step].name(), machineId, batchId,
@@ -101,6 +105,58 @@ public abstract class Scheduler {
         st[batch][step] = StepState.SENT;
         current[step][machine] = batch;
         log("%-16s machine %d START sent (batch %d)", PLANT[step].name(), machine + 1, batches[batch].id);
+        return true;
+    }
+
+    private boolean inventoryAllowsStart(int step) {
+        if (inventory == null)
+            return true;
+
+        Plant.Step stage = PLANT[step];
+        String input = Plant.inventoryInput(step);
+        try {
+            if (stage.outputCapacity() > 0 && inventory.getValue(stage.inventoryOutput()) >= stage.outputCapacity())
+                return false;
+            if (input == null)
+                return true;
+
+            // A dispatched START holds one input until RUNNING confirms consumption.
+            int pendingStarts = 0;
+            for (int batch : current[step])
+                if (batch >= 0 && st[batch][step] == StepState.SENT)
+                    pendingStarts++;
+            return inventory.getValue(input) > pendingStarts;
+        } catch (SQLException ex) {
+            throw inventoryFailure(step, "check stock", ex);
+        }
+    }
+
+    private void consumeInput(int step) {
+        String input = Plant.inventoryInput(step);
+        if (inventory == null || input == null)
+            return;
+        try {
+            if (inventory.decrement(input, 1).isEmpty())
+                throw new IllegalStateException("Inventory has no " + input + " for running " + PLANT[step].name());
+        } catch (SQLException ex) {
+            throw inventoryFailure(step, "consume " + input, ex);
+        }
+    }
+
+    private void produceOutput(int step) {
+        String output = PLANT[step].inventoryOutput();
+        if (inventory == null || output == null)
+            return;
+        try {
+            inventory.increment(output, 1);
+        } catch (SQLException ex) {
+            throw inventoryFailure(step, "produce " + output, ex);
+        }
+    }
+
+    private static IllegalStateException inventoryFailure(int step, String action, SQLException ex) {
+        return new IllegalStateException("Inventory could not " + action + " for " + PLANT[step].name()
+                + " (SQLSTATE " + ex.getSQLState() + ")", ex);
     }
 
     protected void onStatus(Wire.Msg message) {
@@ -115,13 +171,15 @@ public abstract class Scheduler {
         if (batch < 0)
             return;
         int batchId = batches[batch].id;
-        if (!message.batchId().isEmpty() && !("batch" + batchId).equals(message.batchId()))
+        if (!("batch" + batchId).equals(message.batchId())
+                && !("ERROR".equals(type) && message.batchId().isEmpty()))
             return;
 
         switch (type) {
             case "RUNNING" -> {
                 if (st[batch][step] != StepState.SENT)
                     return;
+                consumeInput(step);
                 st[batch][step] = StepState.RUNNING;
                 log("%-16s machine %d running (batch %d)", PLANT[step].name(), machine + 1, batchId);
                 store.started(step, machine, batchId, simHour());
@@ -134,6 +192,7 @@ public abstract class Scheduler {
             case "IDLE" -> {
                 if (st[batch][step] != StepState.RUNNING)
                     return;
+                produceOutput(step);
                 st[batch][step] = StepState.DONE;
                 current[step][machine] = -1;
                 log("%-16s machine %d done (batch %d)", PLANT[step].name(), machine + 1, batchId);
@@ -201,6 +260,7 @@ public abstract class Scheduler {
 
     public int run() {
         PostgresDatabase.initialize();
+        inventory = new InventoryService();
         try (Jedis connection = BackendConfig.redis()) {
             redis = connection;
             redis.ping();

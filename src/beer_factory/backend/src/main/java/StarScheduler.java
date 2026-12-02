@@ -49,16 +49,15 @@ public class StarScheduler extends Scheduler {
                         || st[batch][step] != StepState.PENDING)
                     continue;
                 int machine = idleMachine(step);
-                if (machine < 0)
+                if (machine < 0 || !sendStart(batch, step, machine))
                     continue;
                 if (step == TANK_STEP) {
                     batches[batch].tank = machine;
                     log("batch %d goes to tank %d", batches[batch].id, machine + 1);
                 }
-                sendStart(batch, step, machine);
             }
-        if (canMash())
-            sendStart(started++, 0, idleMachine(0));
+        if (canMash() && sendStart(started, 0, idleMachine(0)))
+            started++;
     }
 
     @Override

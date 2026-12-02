@@ -10,7 +10,8 @@ INSERT INTO Inventory (name, value) VALUES
     ('sweet_wort', 0),
     ('hot_wort', 0),
     ('clarified_wort', 0),
-    ('beer', 0)
-ON CONFLICT (name) DO NOTHING; -- because this setup will run on every scheduler startup and a conflict just means that the database has the table already
+    ('unfiltered_beer', 0),
+    ('finished_beer', 0)
+ON CONFLICT (name) DO NOTHING;
 
 COMMIT;
