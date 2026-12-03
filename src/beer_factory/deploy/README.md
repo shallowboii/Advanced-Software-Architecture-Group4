@@ -85,10 +85,6 @@ args: ["GreedyScheduler", "48"]
 Use `StarScheduler` to choose Star and change the second argument for the batch
 count (1 through 100). This overrides the image's default arguments.
 
-The Pod uses `restartPolicy: Never`. A successful run ends with the Pod in
-`Completed`; a failed run stays failed for inspection. Kubernetes does not
-automatically launch another production run.
-
 To start another run, or apply a changed scheduler, batch count, or timescale,
 recreate the backend Pod after the current run has finished:
 
@@ -97,9 +93,6 @@ kubectl -n beer-factory delete pod backend --ignore-not-found
 kubectl apply -k deploy
 kubectl -n beer-factory logs -f pod/backend -c backend
 ```
-
-Pod arguments and most configuration references are immutable. Recreating an
-active backend loses its in-memory scheduling state and starts a new run.
 
 ## Simulation time
 
@@ -111,29 +104,6 @@ Kustomize injects it into all 29 controllers and the backend through `machine-co
 | `1` (default) | One simulated hour per real second | 336 real seconds |
 | `60` | One simulated hour per real minute | 336 real minutes |
 | `3600` | Real time | 336 real hours |
-
-Values must be integers from 1 to 2147483647. This replaces the old build-time
-`TIME_DIVISOR`; images do not need rebuilding when the setting changes. Recreate
-the backend Pod as described above and apply the manifests to roll out the new
-configuration. Do this while the plant is idle: controllers currently keep
-active batch state only in memory.
-
-For a host-run Java scheduler, first stop the backend Pod so only one scheduler
-controls the machines. Load the same configuration before starting Java, with
-the service port forwards below running:
-
-```sh
-set -a
-. ./deploy/config/simulation.env
-set +a
-mvn -f backend/pom.xml compile exec:java -Dexec.args="6"
-# Alternatively add -Dexec.mainClass=StarScheduler.
-```
-
-Schedulers convert simulated hours to real `duration_s` values for mocks. Real
-controllers scale their own process clocks using the same environment variable.
-MQTT heartbeats are sent immediately on the first update, then every **5 real
-seconds**, independently of simulation speed.
 
 ## Machine failure and recovery
 
@@ -151,10 +121,6 @@ Timeout           -> save TYPE-ID in Redis; fail active batch; block machine
 Heartbeat returns -> FLUSH
 IDLE after FLUSH  -> remove Redis marker; allow new work
 ```
-
-Pending flushes survive scheduler restarts; batch scheduling state does not.
-Redis recovery errors stop production. The scheduler waits for pending cleanup
-before exiting.
 
 Inspect pending machines:
 
