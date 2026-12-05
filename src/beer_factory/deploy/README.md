@@ -121,13 +121,9 @@ mvn -f backend/pom.xml compile exec:java -Dexec.args="6"
 
 Schedulers convert simulated hours to real `duration_s` values for mocks. Real
 controllers scale their own process clocks using the same environment variable.
-MQTT heartbeats are sent immediately on the first update, then every **5 simulated
-seconds**, with a **30-simulated-second** silence timeout. To convert either
-duration to real seconds, multiply by `SECONDS_PER_SIM_HOUR / 3600`. At the default
-scale of `1`, these are approximately 1.389 ms and 8.333 ms; at `3600`, they are
-5 and 30 real seconds. Timers use subsecond precision; actual timing depends on
-CPU scheduling and I/O latency. MQTT connection keep-alive and heartbeat payload
-timestamps remain on real time.
+MQTT heartbeats do not follow this setting. They are sent immediately on the
+first update, then every **5 real seconds**, and the schedulers report a machine
+as silent after **30 real seconds**, at any simulation speed.
 
 ## Access services
 

@@ -84,6 +84,7 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
 
   long machine_number = atoi(argv[1]);
+  //also problematic because i think we would have more than one machines
   if (machine_number < 0) {
     printf("Machine number must be >= 0\n");
     return EXIT_FAILURE;
@@ -104,6 +105,8 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
+  // if we want to add more machines via mqtt heartbeat recognition this part doesnt really makes sense
+  //since the kafka_consumer_new already subscribes to the corresponding topic
   controller_t c = {.id = machine_number};
   boiling_init(&c.boiling, &c.batches);
   char group_id[48];

@@ -57,7 +57,6 @@ int kafka_send(rd_kafka_t *producer, const char *topic,
 
   /* 2. Queue the message; librdkafka sends it in the background.
    *    MSG_F_COPY: it keeps its own copy, so msg can be reused right away. */
-  // TODO(marton): payload format (JSON fields); for now the raw struct
   rd_kafka_resp_err_t error = rd_kafka_producev(
       producer, RD_KAFKA_V_TOPIC(topic), RD_KAFKA_V_KEY(key, strlen(key)),
       RD_KAFKA_V_VALUE((void *)msg, sizeof(*msg)),
