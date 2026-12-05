@@ -59,8 +59,13 @@ heartbeat_destroy();
 ```
 
 Initialization opens TCP and queues MQTT CONNECT with credentials, a clean
-session, a 60-second keep-alive, and no Last Will. Updates publish with QoS 1
-and service MQTT I/O. On initialization or runtime failure, the library reports
+session, a 60-second keep-alive, and no Last Will. It then subscribes (QoS 1)
+to `accept/<NAME>`, e.g. `accept/BOILING-1`, before any heartbeat is sent.
+Updates publish with QoS 1 and service MQTT I/O, which also receives messages.
+
+A scheduler accepts a machine by publishing any message on its accept topic.
+`heartbeat_accepted()` then returns 1, and the machine may join Kafka. Messages
+on other topics are ignored. A new `heartbeat_init` starts unaccepted again. On initialization or runtime failure, the library reports
 the error and controllers can continue processing without heartbeats.
 
 The library owns the socket and client mutex. `heartbeat_destroy()` is safe

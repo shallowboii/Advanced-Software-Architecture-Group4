@@ -42,7 +42,23 @@ rd_kafka_t *kafka_consumer_new(const char *brokers, const char *group_id,
       strcmp(group_id, expected_group) != 0 ||
       strcmp(topic, "asaat67.machine.boiling") != 0)
     abort();
+  printf("CONSUMER_NEW %ld\n", (long)ticks[tick]);
   return &consumer;
+}
+
+/* "late-accept": the scheduler accepts at the third tick (4 s);
+ * "no-accept": never. Otherwise the accept is there from the start. */
+int heartbeat_accepted(void) {
+  if (scenario("no-accept"))
+    return 0;
+  return !scenario("late-accept") || tick >= 2;
+}
+
+/* "slow-join": the consumer gets its partition only at the third tick. */
+int kafka_consumer_ready(rd_kafka_t *handle) {
+  if (handle != &consumer)
+    abort();
+  return !scenario("slow-join") || tick >= 2;
 }
 
 int kafka_poll(rd_kafka_t *handle, kafka_message_handler handler, void *context) {
@@ -63,6 +79,12 @@ int kafka_send(rd_kafka_t *handle, const char *topic,
   if (handle != &producer || strcmp(topic, "asaat67.machine.boiling") != 0 ||
       strcmp(msg->machine_type, "boiling") != 0 || msg->machine_id != machine_id)
     abort();
+  if (strcmp(msg->message_id, "joined") == 0) {
+    if (msg->type != KAFKA_IDLE || msg->batch_id[0] != '\0')
+      abort();
+    printf("JOINED %ld\n", (long)ticks[tick]);
+    return 0;
+  }
   printf("KAFKA %d %s\n", msg->type, msg->batch_id);
   return 0;
 }

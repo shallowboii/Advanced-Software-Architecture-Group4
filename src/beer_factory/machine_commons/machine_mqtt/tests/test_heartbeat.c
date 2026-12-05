@@ -30,6 +30,9 @@ static const char *expected_host, *expected_port;
 static const char *expected_username, *expected_password;
 static enum MQTTErrors sync_result;
 static unsigned int sync_calls, disconnect_calls;
+static enum MQTTErrors subscribe_result;
+static unsigned int subscribe_calls, publishes_at_connect;
+static void (*on_message)(void **, struct mqtt_response_publish *);
 
 time_t test_time(time_t *result) {
   const time_t timestamp = 0x12345678;
@@ -109,7 +112,8 @@ enum MQTTErrors mqtt_init(
   assert(actual == &client && fd == 42);
   assert(send != NULL && send_size > 0);
   assert(recv != NULL && recv_size > 0 && recv != send);
-  assert(callback == NULL);
+  assert(callback != NULL);
+  on_message = callback;
   if (init_result == MQTT_OK) {
     assert(pthread_mutex_init(&actual->mutex, NULL) == 0);
     actual->socketfd = fd;
@@ -122,6 +126,7 @@ enum MQTTErrors mqtt_connect(
     const void *will_message, size_t will_size, const char *username,
     const char *password, uint8_t flags, uint16_t keep_alive) {
   ++connect_calls;
+  publishes_at_connect = publish_calls;
   assert(actual == &client);
   assert(strcmp(id, expected_name) == 0);
   assert(will_topic == NULL && will_message == NULL && will_size == 0);
@@ -156,6 +161,27 @@ enum MQTTErrors mqtt_publish(struct mqtt_client *actual, const char *topic,
 }
 
 
+enum MQTTErrors mqtt_subscribe(struct mqtt_client *actual,
+                               const char *topic, int max_qos) {
+  ++subscribe_calls;
+  assert(actual == &client && subscribe_calls == connect_calls);
+  char expected[64];
+  snprintf(expected, sizeof(expected), "accept/%s", expected_name);
+  assert(strcmp(topic, expected) == 0 && max_qos == 1);
+  /* Subscribed right after CONNECT, before this connection's first heartbeat. */
+  assert(publish_calls == publishes_at_connect);
+  return subscribe_result;
+}
+
+/* What MQTT-C does inside mqtt_sync when a message arrives. */
+static void receive(const char *topic) {
+  struct mqtt_response_publish message = {
+      .topic_name = topic, .topic_name_size = (uint16_t)strlen(topic),
+      .application_message = "", .application_message_size = 0};
+  void *state = NULL;
+  on_message(&state, &message);
+}
+
 enum MQTTErrors mqtt_sync(struct mqtt_client *actual) {
   assert(actual == &client);
   ++sync_calls;
@@ -175,10 +201,12 @@ static void reset(void) {
   unsetenv("MQTT_USERNAME");
   unsetenv("MQTT_PASSWORD");
   init_result = connect_result = publish_result = sync_result = MQTT_OK;
+  subscribe_result = MQTT_OK;
   lookup_result = tcp_result = socket_error = 0;
   poll_result = 1;
   init_calls = connect_calls = publish_calls = close_calls = 0;
   destroy_calls = free_calls = sync_calls = disconnect_calls = 0;
+  subscribe_calls = 0;
   expected_name = "BOILING-7";
   expected_topic = HEARTBEAT_TOPIC;
   expected_host = "localhost";
@@ -236,6 +264,13 @@ static void test_initialization_failures(void) {
   connect_result = MQTT_ERROR_SEND_BUFFER_IS_FULL;
   assert(*heartbeat_init("BOILING", 7) == connect_result);
   assert(connect_calls == 1 && close_calls == 1 && destroy_calls == 1);
+  assert(subscribe_calls == 0);
+  check_cleanup_is_noop();
+
+  reset();
+  subscribe_result = MQTT_ERROR_SEND_BUFFER_IS_FULL;
+  assert(*heartbeat_init("BOILING", 7) == subscribe_result);
+  assert(subscribe_calls == 1 && close_calls == 1 && destroy_calls == 1);
   check_cleanup_is_noop();
 }
 
@@ -277,6 +312,39 @@ static void test_reinitialization(void) {
   heartbeat_destroy();
   assert(disconnect_calls == 2 && destroy_calls == 2 && close_calls == 2);
   check_cleanup_is_noop();
+}
+
+/* Only a message on this machine's own accept topic counts. */
+static void test_accept(void) {
+  reset();
+  assert(*heartbeat_init("BOILING", 7) == MQTT_OK);
+  assert(subscribe_calls == 1 && heartbeat_accepted() == 0);
+  heartbeat_update(HEARTBEAT_TOPIC, 0);
+  receive("heartbeat");
+  receive("accept/BOILING-70");
+  receive("accept/BOILING-");
+  receive("accept/MASHING-7");
+  assert(heartbeat_accepted() == 0);
+  receive("accept/BOILING-7");
+  assert(heartbeat_accepted() == 1);
+  receive("accept/BOILING-7"); /* A repeated accept changes nothing. */
+  assert(heartbeat_accepted() == 1);
+
+  /* A new connection must be accepted again. */
+  expected_name = "BOILING-8";
+  assert(*heartbeat_init("BOILING", 8) == MQTT_OK);
+  assert(heartbeat_accepted() == 0);
+  receive("accept/BOILING-7");
+  assert(heartbeat_accepted() == 0);
+  receive("accept/BOILING-8");
+  assert(heartbeat_accepted() == 1);
+  heartbeat_destroy();
+
+  /* A failed init never counts as accepted. */
+  reset();
+  lookup_result = EAI_NONAME;
+  assert(*heartbeat_init("BOILING", 7) == MQTT_ERROR_SOCKET_ERROR);
+  assert(heartbeat_accepted() == 0);
 }
 
 static void test_broker_settings(void) {
@@ -422,6 +490,7 @@ int main(int argc, char **argv) {
                            "12345678901234567890123456789-7", HEARTBEAT_TOPIC);
   test_runtime_failures();
   test_reinitialization();
+  test_accept();
   test_broker_settings();
   puts("Heartbeat tests passed.");
   return 0;

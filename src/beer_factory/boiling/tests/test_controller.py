@@ -102,6 +102,45 @@ class ControllerTests(unittest.TestCase):
         for tick in [1, 4]:
             self.assertNotIn(f"SEND {tick} heartbeat", result.stdout)
 
+    def test_joins_kafka_right_away_once_accepted(self):
+        result = self.run_controller("7")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("CONSUMER_NEW"), 1)
+        self.assertEqual(result.stdout.count("JOINED"), 1)
+        self.assertIn("CONSUMER_NEW 0\n", result.stdout)
+        self.assertIn("JOINED 0\n", result.stdout)
+
+    def test_no_kafka_until_the_scheduler_accepts(self):
+        result = self.run_controller("7", scenario="late-accept")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        before_accept = result.stdout.split("CONSUMER_NEW")[0]
+        # Heartbeats go out while waiting, so the scheduler can find us...
+        self.assertIn("SEND 0 heartbeat", before_accept)
+        # ...but Kafka is joined only once accepted (4 s), then "joined" is sent.
+        self.assertIn("CONSUMER_NEW 4\n", result.stdout)
+        self.assertIn("JOINED 4\n", result.stdout)
+        # Starts sent before we joined never reach us.
+        self.assertNotIn("Boiling started", result.stdout)
+
+    def test_joined_only_once_the_consumer_has_its_partition(self):
+        result = self.run_controller("7", scenario="slow-join")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CONSUMER_NEW 0\n", result.stdout)
+        self.assertIn("JOINED 4\n", result.stdout)
+        self.assertEqual(result.stdout.count("JOINED"), 1)
+
+    def test_gives_up_when_never_accepted(self):
+        result = self.run_controller("7", scenario="no-accept")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Not accepted by a scheduler within 600 seconds", result.stderr)
+        self.assertNotIn("CONSUMER_NEW", result.stdout)
+        self.assertNotIn("CONSUMER_CLOSE", result.stdout)  # never joined
+        # Heartbeats kept going while it waited, and it cleans up.
+        self.assertIn("SEND 5 heartbeat", result.stdout)
+        self.assertNotIn("SEND 3599", result.stdout)  # gave up at 600 s
+        self.assertIn("DESTROY", result.stdout)
+        self.assertIn("PRODUCER_CLOSE", result.stdout)
+
     def test_rejects_invalid_timescale_before_connecting(self):
         for value in ["0", "-1", "1.5", "bad", "2147483648"]:
             with self.subTest(value=value):
