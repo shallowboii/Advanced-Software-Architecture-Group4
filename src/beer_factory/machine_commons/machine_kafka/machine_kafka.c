@@ -156,6 +156,26 @@ int kafka_poll(rd_kafka_t *consumer, kafka_message_handler handler,
   return 1;
 }
 
+int kafka_consumer_ready(rd_kafka_t *consumer) {
+  /* Remember the answer: the check allocates, and loops call it often */
+  static const rd_kafka_t *ready_consumer;
+  if (consumer == ready_consumer)
+    return 1;
+
+  /* 1. Ask which partitions the group gave us so far */
+  rd_kafka_topic_partition_list_t *partitions = NULL;
+  if (rd_kafka_assignment(consumer, &partitions) !=
+      RD_KAFKA_RESP_ERR_NO_ERROR)
+    return 0;
+
+  /* 2. One partition is enough: every machine topic has exactly one */
+  int ready = partitions->cnt > 0;
+  rd_kafka_topic_partition_list_destroy(partitions);
+  if (ready)
+    ready_consumer = consumer;
+  return ready;
+}
+
 void kafka_consumer_close(rd_kafka_t *consumer) {
   /* 1. Leave the group */
   rd_kafka_consumer_close(consumer);

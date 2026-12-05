@@ -1,3 +1,4 @@
+#include "../../machine_commons/machine_join.h"
 #include "../../machine_commons/simulation_clock.h"
 #include "filtering.h"
 #include "heartbeat.h"
@@ -97,7 +98,8 @@ int main(int argc, char **argv) {
   char group_id[48];
   snprintf(group_id, sizeof(group_id), "%s-%d", MACHINE_TYPE, c.id);
   c.producer = kafka_producer_new(brokers);
-  rd_kafka_t *consumer = kafka_consumer_new(brokers, group_id, TOPIC);
+  /* Kafka is joined only after the scheduler accepts us (machine_join.h). */
+  machine_join_t join = {0};
 
   enum MQTTErrors *mqtt_result = heartbeat_init("FILTERING", machine_number);
   if (*mqtt_result != MQTT_OK) {
@@ -114,7 +116,16 @@ int main(int argc, char **argv) {
     }
 
     c.now = simulation_clock_seconds(&now, seconds_per_sim_hour);
-    kafka_poll(consumer, on_message, &c);
+    int joining = machine_join_update(&join, (uint64_t)now.tv_sec, brokers,
+                                      group_id, TOPIC);
+    if (joining < 0) {
+      status = EXIT_FAILURE;
+      break;
+    }
+    if (joining > 0)
+      machine_join_announce(c.producer, TOPIC, MACHINE_TYPE, c.id);
+    if (join.consumer != NULL)
+      kafka_poll(join.consumer, on_message, &c);
     rd_kafka_poll(c.producer, 0);
 
     if (c.filtering.state == FILTERING_FILTER &&
@@ -131,7 +142,7 @@ int main(int argc, char **argv) {
   }
 
   heartbeat_destroy();
-  kafka_consumer_close(consumer);
+  machine_join_close(&join);
   kafka_producer_close(c.producer);
   return status;
 }

@@ -100,5 +100,12 @@ rd_kafka_t *kafka_consumer_new(const char *brokers, const char *group_id,
 int kafka_poll(rd_kafka_t *consumer, kafka_message_handler handler,
                void *context);
 
+/* Returns 1 once the group has given the consumer a partition of its topic,
+ * 0 before that. kafka_consumer_new only asks to join; the partition comes a
+ * few seconds later, during kafka_poll. Commands sent before that are never
+ * read (a new consumer starts at the newest message), so a machine tells the
+ * scheduler it has joined only once this returns 1. Once 1, it stays 1. */
+int kafka_consumer_ready(rd_kafka_t *consumer);
+
 /* Leave the group and free the consumer. */
 void kafka_consumer_close(rd_kafka_t *consumer);

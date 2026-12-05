@@ -4,6 +4,9 @@
 #include <stdint.h>
 
 #define HEARTBEAT_TOPIC "heartbeat"
+/* The scheduler accepts a machine by publishing on "accept/<NAME>", e.g.
+ * "accept/BOILING-1". Only then does the machine join Kafka. */
+#define HEARTBEAT_ACCEPT_TOPIC_PREFIX "accept/"
 #define HEARTBEAT_NAME_LEN 32
 #define HEARTBEAT_PAYLOAD_SIZE (4 + HEARTBEAT_NAME_LEN)
 
@@ -27,3 +30,7 @@ enum MQTTErrors *heartbeat_sync(void);
 /* Safe before init, after failed init, and when called more than once. */
 void heartbeat_destroy(void);
 enum MQTTErrors *heartbeat_status(void);
+/* 1 once the scheduler has accepted this machine, 0 before. heartbeat_init
+ * subscribes to "accept/<NAME>"; messages arrive while heartbeat_update or
+ * heartbeat_sync run. Stays 1 until the next heartbeat_init. */
+int heartbeat_accepted(void);
