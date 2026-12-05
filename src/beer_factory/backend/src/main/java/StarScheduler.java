@@ -64,6 +64,9 @@ public class StarScheduler {
     static final long HEARTBEAT_TIMEOUT_NS =
             java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
     static final int MAX_HEARTBEATS = 64;
+    // Machines join through heartbeats (MachineRegistry). MACHINE_DISCOVERY=off
+    // uses the fixed PLANT counts instead, e.g. for MockMachines.
+    static final boolean DISCOVERY = !env("MACHINE_DISCOVERY", "on").equalsIgnoreCase("off");
 
     static final String REDIS_HOST = env("REDIS_HOST", "localhost");
     static final int REDIS_PORT = Integer.parseInt(env("REDIS_PORT", "6379"));
@@ -79,6 +82,8 @@ public class StarScheduler {
     static final int ID_BASE = Integer.parseInt(env("MACHINE_ID_BASE", "0"));
 
     // ---- plant definition  ----
+    // count: machines of the step when MACHINE_DISCOVERY=off. With discovery,
+    // the machines that joined are used instead, up to MAX_MACHINES per step.
     record Step(String name, int count, int durationHours, String output) {}
 
     static final Step[] PLANT = {
@@ -90,7 +95,9 @@ public class StarScheduler {
         new Step("filtering",    1, 2, "filtered_beer_batch"),
     };
     static final int NUM_STEPS = PLANT.length;
-    static final int MAX_MACHINES = Arrays.stream(PLANT).mapToInt(Step::count).max().orElse(1);
+    static final int MAX_MACHINES = MachineRegistry.MAX_INSTANCES;   // per step
+    static final MachineRegistry registry = new MachineRegistry(
+            Arrays.stream(PLANT).map(Step::name).toArray(String[]::new), ID_BASE);
 
     /** Same role as PLANT[s]->duration(machine), in sim hours. */
     static int durationHours(int step, int machine) {
@@ -106,7 +113,7 @@ public class StarScheduler {
     }
 
     record Status(String type, String machineType, int machineId, String batchId,
-                  String errorCode, String errorReason) {}
+                  String errorCode, String errorReason, String messageId) {}
 
     record Heartbeat(byte[] payload, Instant receivedAt, long receivedAtNanos) {}
 
@@ -245,6 +252,15 @@ public class StarScheduler {
         }
     }
 
+    /** Accept a machine: it may join Kafka now. Replaced in tests. */
+    static java.util.function.Consumer<String> acceptSender = StarScheduler::sendAccept;
+
+    static void sendAccept(String name) {
+        if (hbClient == null) return;
+        try { hbClient.publish(MachineRegistry.acceptTopic(name), new byte[]{1}, 1, false); }
+        catch (Exception e) { System.err.println("MQTT: accept for " + name + " failed: " + e.getMessage()); }
+    }
+
     static void hbStop() {
         if (hbClient == null) return;
         try { if (hbClient.isConnected()) hbClient.disconnect(); hbClient.close(); }
@@ -257,6 +273,14 @@ public class StarScheduler {
         while ((heartbeat = hbInbox.poll()) != null) {
             String name = parseHeartbeatName(heartbeat.payload());
             if (name.isEmpty()) continue;
+
+            // Answer every heartbeat: a waiting machine joins Kafka, a joined one
+            // ignores it, and a restarted one is accepted again.
+            int[] machine = registry.parse(name);
+            if (machine != null) {
+                registry.setSilent(machine[0], machine[1], false);
+                acceptSender.accept(name);
+            }
 
             HbEntry e = null;
             for (HbEntry x : hbTab) if (x.name.equals(name)) { e = x; break; }
@@ -284,7 +308,9 @@ public class StarScheduler {
         for (HbEntry e : hbTab)
             if (!e.silent && nowNanos - e.lastSeenNanos >= HEARTBEAT_TIMEOUT_NS) {
                 e.silent = true;
-                err("heartbeat: %s silent for at least 30 seconds", e.name);
+                err("heartbeat: %s silent for at least 30 seconds; no new work for it", e.name);
+                int[] machine = registry.parse(e.name);
+                if (machine != null) registry.setSilent(machine[0], machine[1], true);
             }
     }
 
@@ -295,8 +321,8 @@ public class StarScheduler {
 
     static int freeTank() {
         int free = 0;
-        for (int t = 0; t < PLANT[TANK_STEP].count(); t++)
-            if (tanksStatus[t] == 0) free++;
+        for (int t = 0; t < MAX_MACHINES; t++)
+            if (registry.usable(TANK_STEP, t) && tanksStatus[t] == 0) free++;
         return free;
     }
 
@@ -312,7 +338,8 @@ public class StarScheduler {
     static int almostDoneCount() {
         long now = Instant.now().getEpochSecond();
         int c = 0;
-        for (int t = 0; t < PLANT[TANK_STEP].count(); t++) {
+        for (int t = 0; t < MAX_MACHINES; t++) {
+            if (!registry.usable(TANK_STEP, t)) continue;   // gets no new batch
             int b = current[TANK_STEP][t];
             if (b < 0 || st[b][TANK_STEP] != StepState.RUNNING) continue;
             if (tankEnd[t] - now <= (long) TANK_TIME_LEFT_LIMIT_HOURS * SECONDS_PER_SIM_HOUR) c++;
@@ -329,14 +356,15 @@ public class StarScheduler {
     }
 
     static int idleMachine(int s) {
-        for (int m = 0; m < PLANT[s].count(); m++)
-            if (current[s][m] < 0) return m;
+        for (int m = 0; m < MAX_MACHINES; m++)
+            if (registry.usable(s, m) && current[s][m] < 0) return m;
         return -1;
     }
 
     static int selectFreeTank() {
-        for (int t = 0; t < PLANT[TANK_STEP].count(); t++)
-            if (tanksStatus[t] == 0 && current[TANK_STEP][t] < 0) return t;
+        for (int t = 0; t < MAX_MACHINES; t++)
+            if (registry.usable(TANK_STEP, t) && tanksStatus[t] == 0
+                    && current[TANK_STEP][t] < 0) return t;
         return -1;
     }
 
@@ -408,7 +436,7 @@ public class StarScheduler {
         Wire.Msg w = Wire.decode(payload);
         if (w == null) return null;
         return new Status(w.type(), w.machineType(), w.machineId(), w.batchId(),
-                          w.errorCode(), w.errorReason());
+                          w.errorCode(), w.errorReason(), w.messageId());
     }
 
     static int stepOf(String type) {
@@ -422,7 +450,22 @@ public class StarScheduler {
 
         int s = stepOf(msg.machineType());
         int m = msg.machineId() - ID_BASE;
-        if (s < 0 || m < 0 || m >= PLANT[s].count()) return;
+        // Not usable() here: a silent machine may still report its batch.
+        if (s < 0 || m < 0 || m >= MAX_MACHINES) return;
+
+        // "joined": the machine can receive commands now. It carries no batch, so
+        // it must never be read as the end of one.
+        if (MachineRegistry.JOINED_MESSAGE_ID.equals(msg.messageId())) {
+            if (!t.equals("IDLE")) return;
+            // A machine sends "joined" once per start. If it still has a batch
+            // here, it restarted and lost that batch: fail it, or it waits forever.
+            if (current[s][m] >= 0)
+                failBatch(current[s][m], s, m, "RESTARTED", "machine restarted during the batch");
+            if (registry.join(s, m))
+                log("%-16s machine %d joined (%d usable)", PLANT[s].name(), m + ID_BASE,
+                    registry.usableCount(s));
+            return;
+        }
 
         int b = current[s][m];
         if (b < 0) return;
@@ -436,7 +479,7 @@ public class StarScheduler {
             case "RUNNING" -> {
                 if (st[b][s] != StepState.SENT) return;
                 st[b][s] = StepState.RUNNING;
-                log("%-16s machine %d running (batch %d)", PLANT[s].name(), m + 1, batches[b].id);
+                log("%-16s machine %d running (batch %d)", PLANT[s].name(), m + ID_BASE, batches[b].id);
                 recordStart(s, m, batches[b].id, hour);
                 if (s == TANK_STEP) {
                     tankEnd[m] = Instant.now().getEpochSecond() + (long) durationS(s, m);
@@ -448,7 +491,7 @@ public class StarScheduler {
                 if (st[b][s] != StepState.RUNNING) return;
                 st[b][s] = StepState.DONE;
                 current[s][m] = -1;
-                log("%-16s machine %d done (batch %d)", PLANT[s].name(), m + 1, batches[b].id);
+                log("%-16s machine %d done (batch %d)", PLANT[s].name(), m + ID_BASE, batches[b].id);
                 recordDone(s);
                 if (s == 0) isMashing = false;
                 if (s == WHIRLPOOL_STEP) clarifiedWortBatches++;
@@ -458,18 +501,21 @@ public class StarScheduler {
                 }
                 if (s == NUM_STEPS - 1) log("batch %d is finished", batches[b].id);
             }
-            case "ERROR" -> {
-                st[b][s] = StepState.FAILED;
-                failed[b] = true;
-                current[s][m] = -1;
-                if (s == 0) isMashing = false;
-                if (s == TANK_STEP) tanksStatus[m] = 0;   // failed batch leaves its tank empty
-                err("ERROR %s machine %d (batch %d): %s %s", PLANT[s].name(), m + 1,
-                    batches[b].id, msg.errorCode(), msg.errorReason());
-                recordError(s, m, batches[b].id, msg.errorCode(), msg.errorReason());
-            }
+            case "ERROR" -> failBatch(b, s, m, msg.errorCode(), msg.errorReason());
             default -> {}
         }
+    }
+
+    /** Batch b failed at step s on machine m: it stops, and frees the machine. */
+    static void failBatch(int b, int s, int m, String code, String reason) {
+        st[b][s] = StepState.FAILED;
+        failed[b] = true;
+        current[s][m] = -1;
+        if (s == 0) isMashing = false;
+        if (s == TANK_STEP) tanksStatus[m] = 0;   // failed batch leaves its tank empty
+        err("ERROR %s machine %d (batch %d): %s %s", PLANT[s].name(), m + ID_BASE,
+            batches[b].id, code, reason);
+        recordError(s, m, batches[b].id, code, reason);
     }
 
     static void pollKafka(KafkaConsumer<String, byte[]> cons) {
@@ -515,6 +561,12 @@ public class StarScheduler {
                 System.err.println("too many machines in step " + (s + 1));
                 System.exit(1);
             }
+        if (DISCOVERY) {
+            System.out.println("Machine discovery on: machines are used once they join.");
+        } else {
+            registry.joinAll(Arrays.stream(PLANT).mapToInt(Step::count).toArray());
+            System.out.println("Machine discovery off: using the PLANT machine counts.");
+        }
 
         for (StepState[] row : st) Arrays.fill(row, StepState.PENDING);
         for (int[] row : current) Arrays.fill(row, -1);

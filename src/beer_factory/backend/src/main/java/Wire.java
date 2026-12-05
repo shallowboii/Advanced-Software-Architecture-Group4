@@ -15,7 +15,8 @@ final class Wire {
     static final String[] TYPES = {"START", "STOP", "FLUSH", "IDLE", "RUNNING", "ERROR"};
 
     record Msg(String type, String machineType, int machineId, String batchId,
-               String errorCode, String errorReason, double durationSeconds) {}
+               String errorCode, String errorReason, double durationSeconds,
+               String messageId) {}
 
     private static void putStr(ByteBuffer b, int off, int cap, String s) {
         byte[] x = s.getBytes(StandardCharsets.US_ASCII);
@@ -86,6 +87,6 @@ final class Wire {
         }
         return new Msg(TYPES[t], getStr(b, O_MTYPE, L_NAME), b.getInt(O_MID),
                 getStr(b, O_BATCH, L_BATCH), getStr(b, O_ECODE, L_NAME),
-                getStr(b, O_EREASON, L_REASON), duration);
+                getStr(b, O_EREASON, L_REASON), duration, getStr(b, O_MSGID, L_MSGID));
     }
 }

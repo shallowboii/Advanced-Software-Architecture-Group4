@@ -64,6 +64,10 @@ public class GreedyScheduler {
     static final long HEARTBEAT_TIMEOUT_NS =
             java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
     static final int MAX_HEARTBEATS = 64;
+    // Machines join through heartbeats (MachineRegistry). Greedy plans for the
+    // PLANT machines up front, so it waits for those to join and does not use
+    // extra ones. MACHINE_DISCOVERY=off skips the wait, e.g. for MockMachines.
+    static final boolean DISCOVERY = !env("MACHINE_DISCOVERY", "on").equalsIgnoreCase("off");
 
     static final String REDIS_HOST = env("REDIS_HOST", "localhost");
     static final int REDIS_PORT = Integer.parseInt(env("REDIS_PORT", "6379"));
@@ -91,6 +95,8 @@ public class GreedyScheduler {
     };
     static final int NUM_STEPS = PLANT.length;
     static final int MAX_MACHINES = Arrays.stream(PLANT).mapToInt(Step::count).max().orElse(1);
+    static final MachineRegistry registry = new MachineRegistry(
+            Arrays.stream(PLANT).map(Step::name).toArray(String[]::new), ID_BASE);
 
     static int duration(int step, int machine) {
         return PLANT[step].durationHours();
@@ -110,7 +116,7 @@ public class GreedyScheduler {
 
     /** A status message from a machine. */
     record Status(String type, String machineType, int machineId, String batchId,
-                  String errorCode, String errorReason) {}
+                  String errorCode, String errorReason, String messageId) {}
 
     record Heartbeat(byte[] payload, Instant receivedAt, long receivedAtNanos) {}
 
@@ -241,6 +247,15 @@ public class GreedyScheduler {
         }
     }
 
+    /** Accept a machine: it may join Kafka now. Replaced in tests. */
+    static java.util.function.Consumer<String> acceptSender = GreedyScheduler::sendAccept;
+
+    static void sendAccept(String name) {
+        if (hbClient == null) return;
+        try { hbClient.publish(MachineRegistry.acceptTopic(name), new byte[]{1}, 1, false); }
+        catch (Exception e) { System.err.println("MQTT: accept for " + name + " failed: " + e.getMessage()); }
+    }
+
     static void hbStop() {
         if (hbClient == null) return;
         try { if (hbClient.isConnected()) hbClient.disconnect(); hbClient.close(); }
@@ -253,6 +268,14 @@ public class GreedyScheduler {
         while ((heartbeat = hbInbox.poll()) != null) {
             String name = parseHeartbeatName(heartbeat.payload());
             if (name.isEmpty()) continue;
+
+            // Answer every heartbeat: a waiting machine joins Kafka, a joined one
+            // ignores it, and a restarted one is accepted again.
+            int[] machine = registry.parse(name);
+            if (machine != null) {
+                registry.setSilent(machine[0], machine[1], false);
+                acceptSender.accept(name);
+            }
 
             HbEntry e = null;
             for (HbEntry x : hbTab) if (x.name.equals(name)) { e = x; break; }
@@ -281,6 +304,8 @@ public class GreedyScheduler {
             if (!e.silent && nowNanos - e.lastSeenNanos >= HEARTBEAT_TIMEOUT_NS) {
                 e.silent = true;
                 err("heartbeat: %s silent for at least 30 seconds", e.name);
+                int[] machine = registry.parse(e.name);
+                if (machine != null) registry.setSilent(machine[0], machine[1], true);
             }
     }
 
@@ -346,14 +371,14 @@ public class GreedyScheduler {
 
         st[b][s] = StepState.SENT;
         current[s][m] = b;
-        log("%-16s machine %d START sent (batch %d)", PLANT[s].name(), m + 1, batches[b].id);
+        log("%-16s machine %d START sent (batch %d)", PLANT[s].name(), m + ID_BASE, batches[b].id);
     }
 
     static Status parseStatus(byte[] payload) {
         Wire.Msg w = Wire.decode(payload);
         if (w == null) return null;
         return new Status(w.type(), w.machineType(), w.machineId(), w.batchId(),
-                          w.errorCode(), w.errorReason());
+                          w.errorCode(), w.errorReason(), w.messageId());
     }
 
     static int stepOf(String type) {
@@ -367,7 +392,23 @@ public class GreedyScheduler {
 
         int s = stepOf(msg.machineType());
         int m = msg.machineId() - ID_BASE;
-        if (s < 0 || m < 0 || m >= PLANT[s].count()) return;
+        if (s < 0 || !registry.valid(s, m)) return;
+
+        // "joined": the machine can receive commands now. It carries no batch, so
+        // it must never be read as the end of one.
+        if (MachineRegistry.JOINED_MESSAGE_ID.equals(msg.messageId())) {
+            if (!t.equals("IDLE")) return;
+            boolean planned = m < PLANT[s].count();
+            // A machine sends "joined" once per start. If it still has a batch
+            // here, it restarted and lost that batch: fail it, or it waits forever.
+            if (planned && current[s][m] >= 0)
+                failBatch(current[s][m], s, m, "RESTARTED", "machine restarted during the batch");
+            if (registry.join(s, m))
+                log("%-16s machine %d joined%s", PLANT[s].name(), m + ID_BASE,
+                    planned ? "" : " (not in the greedy plan, not used)");
+            return;
+        }
+        if (m >= PLANT[s].count()) return;   // the plan only uses PLANT machines
 
         int b = current[s][m];
         if (b < 0) return;
@@ -381,7 +422,7 @@ public class GreedyScheduler {
             case "RUNNING" -> {
                 if (st[b][s] != StepState.SENT) return;
                 st[b][s] = StepState.RUNNING;
-                log("%-16s machine %d running (batch %d)", PLANT[s].name(), m + 1, batches[b].id);
+                log("%-16s machine %d running (batch %d)", PLANT[s].name(), m + ID_BASE, batches[b].id);
                 recordStart(s, m, batches[b].id, hour);
                 if (s == TANK_STEP) {
                     log("batch %d is in tank %d", batches[b].id, m + 1);
@@ -392,24 +433,36 @@ public class GreedyScheduler {
                 if (st[b][s] != StepState.RUNNING) return;
                 st[b][s] = StepState.DONE;
                 current[s][m] = -1;
-                log("%-16s machine %d done (batch %d)", PLANT[s].name(), m + 1, batches[b].id);
+                log("%-16s machine %d done (batch %d)", PLANT[s].name(), m + ID_BASE, batches[b].id);
                 recordDone(s);
                 if (s == TANK_STEP) {
                     tankOwner[m] = -1;
                     log("tank %d is free", m + 1);
                 }
             }
-            case "ERROR" -> {
-                st[b][s] = StepState.FAILED;
-                failed[b] = true;
-                current[s][m] = -1;
-                releaseTanksOf(b);
-                err("ERROR %s machine %d (batch %d): %s %s", PLANT[s].name(), m + 1,
-                    batches[b].id, msg.errorCode(), msg.errorReason());
-                recordError(s, m, batches[b].id, msg.errorCode(), msg.errorReason());
-            }
+            case "ERROR" -> failBatch(b, s, m, msg.errorCode(), msg.errorReason());
             default -> {}
         }
+    }
+
+    /** Batch b failed at step s on machine m: it stops, and frees its tank. */
+    static void failBatch(int b, int s, int m, String code, String reason) {
+        st[b][s] = StepState.FAILED;
+        failed[b] = true;
+        current[s][m] = -1;
+        releaseTanksOf(b);
+        err("ERROR %s machine %d (batch %d): %s %s", PLANT[s].name(), m + ID_BASE,
+            batches[b].id, code, reason);
+        recordError(s, m, batches[b].id, code, reason);
+    }
+
+    /** PLANT machines that have not joined yet, e.g. "boiling 0", or empty. */
+    static List<String> missingMachines() {
+        List<String> missing = new ArrayList<>();
+        for (int s = 0; s < NUM_STEPS; s++)
+            for (int m = 0; m < PLANT[s].count(); m++)
+                if (!registry.isJoined(s, m)) missing.add(PLANT[s].name() + " " + (m + ID_BASE));
+        return missing;
     }
 
     static void pollKafka(KafkaConsumer<String, byte[]> cons) {
@@ -537,6 +590,25 @@ public class GreedyScheduler {
             pollKafka(cons);
             hbPoll();
         }
+
+        // ---- wait until every planned machine has joined ----
+        if (!DISCOVERY) {
+            registry.joinAll(Arrays.stream(PLANT).mapToInt(Step::count).toArray());
+            System.out.println("Machine discovery off: using the PLANT machine counts.");
+        }
+        Instant lastReport = Instant.EPOCH;
+        List<String> missing;
+        while (!(missing = missingMachines()).isEmpty()) {
+            if (Duration.between(lastReport, Instant.now()).toSeconds() >= 10) {
+                System.out.printf("Waiting for %d machines to join: %s%n", missing.size(),
+                        String.join(", ", missing.subList(0, Math.min(missing.size(), 6)))
+                        + (missing.size() > 6 ? ", ..." : ""));
+                lastReport = Instant.now();
+            }
+            pollKafka(cons);
+            hbPoll();
+        }
+        System.out.println("All planned machines have joined.");
 
         // ---- run the schedule, driven by machine statuses ----
         t0 = Instant.now();
