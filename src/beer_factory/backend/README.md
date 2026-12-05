@@ -8,6 +8,15 @@ The real plant has one machine of each type, except for 24
 `fermentation_maturation` tanks numbered 0 through 23. Kubernetes configuration
 and shared simulation-time setup are documented in `../deploy/README.md`.
 
+Machines join through their heartbeats (`MachineRegistry`): a scheduler answers
+every heartbeat on `accept/<NAME>`, the machine joins its Kafka topic and
+reports `joined`, and only then gets work. `StarScheduler` uses every machine
+that joins, up to 64 per type, and stops giving new work to machines silent for
+30 seconds. `GreedyScheduler` plans for the fixed machines above, waits until
+they have joined, and ignores extra ones. `MACHINE_DISCOVERY=off` skips joining
+and uses the fixed machines directly, e.g. with the mock machines below. See
+`../deploy/README.md` ("How machines join").
+
 ## Docker
 
 From `src/beer_factory`, build with one command; no host Java or Maven is needed:
@@ -62,10 +71,12 @@ mvn -f backend/pom.xml compile exec:java -Dexec.mainClass=MockMachines
 ```
 
 Wait for the mock's `ready` log, then start a scheduler in a second terminal
-with the same environment, for example:
+with the same environment. Mocks send no heartbeats, so they never join through
+machine discovery: turn it off, and the scheduler uses the fixed machine counts
+(one of each, 24 tanks), for example:
 
 ```sh
-mvn -f backend/pom.xml compile exec:java -Dexec.args="6"
+MACHINE_DISCOVERY=off mvn -f backend/pom.xml compile exec:java -Dexec.args="6"
 ```
 
 To inject an error use `-Dexec.args="--fail batch2:boiling"` on the mock command.

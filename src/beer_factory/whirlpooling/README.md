@@ -60,7 +60,7 @@ The controller needs librdkafka and MQTT-C, so on Windows run it in Linux (WSL o
 make run MACHINE_ID=1 MQTT_C_DIR=/opt/MQTT-C
 ```
 
-`MQTT_C_DIR` points to an MQTT-C checkout; leave it out to link an installed `-lmqttc`. The controller uses the same numeric machine argument and clock updates as boiling. It waits for `KAFKA_START`, replies with `KAFKA_RUNNING`, and sends `KAFKA_IDLE` with the same batch ID after the one-hour run. Starts received while busy are ignored.
+`MQTT_C_DIR` points to an MQTT-C checkout; leave it out to link an installed `-lmqttc`. The controller uses the same numeric machine argument and clock updates as boiling. It joins Kafka only once a scheduler accepts its heartbeats ([How machines join](../deploy/README.md#how-machines-join)), then waits for `KAFKA_START`, replies with `KAFKA_RUNNING`, and sends `KAFKA_IDLE` with the same batch ID after the one-hour run. Starts received while busy are ignored.
 
 | Environment | Default | Meaning |
 | --- | --- | --- |

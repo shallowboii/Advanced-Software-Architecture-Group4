@@ -33,7 +33,9 @@ Run the executable with a nonnegative machine number.
 KAFKA_BROKERS=localhost:9092 ./build/mashing 0
 ```
 
-The controller waits for `KAFKA_START` on `asaat67.machine.mashing` for its machine
+The controller first only heartbeats until a scheduler accepts it, then joins
+Kafka and reports `joined` ([How machines join](../deploy/README.md#how-machines-join)).
+It then waits for `KAFKA_START` on `asaat67.machine.mashing` for its machine
 number, using a separate consumer group (`mashing-<machine-number>`). It replies
 with `KAFKA_RUNNING`, then `KAFKA_IDLE` after two hours, preserving the batch ID.
 Messages for other machines, statuses, and starts received while busy are ignored.

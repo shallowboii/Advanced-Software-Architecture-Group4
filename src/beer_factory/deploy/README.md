@@ -39,29 +39,61 @@ Use the same manifests for minikube and k3s:
 ```sh
 kubectl apply -k deploy
 kubectl -n beer-factory wait --for=condition=complete job/kafka-topics --timeout=600s
-kubectl -n beer-factory wait --for=condition=Available deployment \
+kubectl -n beer-factory rollout status statefulset \
   -l app.kubernetes.io/component=machine --timeout=600s
-kubectl -n beer-factory rollout status statefulset/fermentation-maturation --timeout=600s
 kubectl -n beer-factory wait --for=condition=Ready pod/backend --timeout=600s
 ```
 
-The cluster contains five single-machine Deployments and 24 tank Pods in the
-`fermentation-maturation` StatefulSet. Pod ordinals supply stable, zero-based
-machine IDs: `fermentation-maturation-0` through `fermentation-maturation-23`.
-Every tank has its own Kafka consumer group and MQTT client ID. Tank startup is
-ordered to limit concurrent Kafka CLI initialization on small nodes.
+Every machine type is a StatefulSet: `mashing`, `lautering`, `boiling`,
+`whirlpooling` and `filtering` with one Pod each, and `fermentation-maturation`
+with 24 tanks. Pod ordinals supply stable, zero-based machine IDs, e.g.
+`boiling-0` or `fermentation-maturation-23`. Every machine has its own Kafka
+consumer group and MQTT client ID. Startup is ordered to limit concurrent Kafka
+CLI initialization on small nodes.
 
-If upgrading the previous single-tank deployment, remove its controller before
-applying these manifests, so two processes cannot claim tank ID 0:
+If upgrading from the older manifests, remove their Deployments first, so two
+processes cannot claim the same machine ID:
 
 ```sh
-kubectl -n beer-factory delete deployment fermentation-maturation --ignore-not-found
+kubectl -n beer-factory delete deployment mashing lautering boiling whirlpooling \
+  filtering fermentation-maturation --ignore-not-found
 kubectl apply -k deploy
 ```
 
 The setup script also builds and loads the backend image. A plain `backend` Pod
-starts the selected scheduler after RabbitMQ and Redis are reachable, all Kafka
-topics exist, and all 29 machine consumers have partition assignments.
+starts the selected scheduler once RabbitMQ and Redis are reachable and all
+Kafka topics exist.
+
+## How machines join
+
+Machines do not use Kafka until a scheduler accepts them:
+
+1. A machine starts and sends MQTT heartbeats only (`Waiting for the scheduler
+   to accept this machine...`).
+2. The scheduler answers every heartbeat on `accept/<NAME>`, e.g.
+   `accept/BOILING-1`.
+3. The machine joins its Kafka topic (`Accepted; joining ...`). Once commands
+   can reach it, it sends an IDLE status with message ID `joined` (`Joined ...;
+   ready for work`), and the scheduler logs `boiling machine 1 joined`.
+4. After 30 seconds without heartbeats the scheduler sends the machine no new
+   work. A machine that sends `joined` again while it had a batch restarted;
+   that batch fails instead of waiting forever.
+
+So machines wait while no scheduler runs. A machine not accepted within 10
+minutes exits, and Kubernetes restarts it. `StarScheduler` uses every machine
+that joins, also ones added during a run. `GreedyScheduler` plans for one
+machine of each type and 24 tanks up front: it waits until those have joined
+and does not use extra machines.
+
+To add a machine of any type, scale its StatefulSet, e.g. a second boiler
+(`boiling-1`, machine ID 1):
+
+```sh
+kubectl -n beer-factory scale statefulset/boiling --replicas=2
+```
+
+Scaling back down stops the highest ordinal; Star stops sending it work after
+30 seconds of silence. Each type supports up to 64 machines.
 
 ## Choose a scheduler
 
@@ -139,10 +171,10 @@ kubectl -n beer-factory port-forward service/redis 6379:6379
 
 ```sh
 kubectl -n beer-factory logs job/kafka-topics
-kubectl -n beer-factory logs deployment/mashing -c machine
+kubectl -n beer-factory logs mashing-0 -c machine
 kubectl -n beer-factory logs fermentation-maturation-23 -c machine
 kubectl -n beer-factory logs pod/backend -c backend
-kubectl -n beer-factory logs pod/backend -c wait-for-machines
+kubectl -n beer-factory logs pod/backend -c wait-for-topics
 kubectl -n beer-factory exec redis-0 -- redis-cli ping
 kubectl -n beer-factory get events --sort-by=.lastTimestamp
 ```
@@ -156,8 +188,7 @@ Rebuild while the factory is idle. Recreating the backend starts a new run.
 ```sh
 sh deploy/scripts/images.sh build
 sh deploy/scripts/images.sh load-minikube
-kubectl -n beer-factory rollout restart deployment -l app.kubernetes.io/component=machine
-kubectl -n beer-factory rollout restart statefulset/fermentation-maturation
+kubectl -n beer-factory rollout restart statefulset -l app.kubernetes.io/component=machine
 kubectl -n beer-factory delete pod backend --ignore-not-found
 kubectl apply -k deploy
 ```
@@ -195,7 +226,7 @@ kubectl delete namespace beer-factory
 kubectl -n beer-factory describe pod POD_NAME
 
 # Follow the mashing worker's output
-kubectl -n beer-factory logs -f deployment/mashing -c machine
+kubectl -n beer-factory logs -f mashing-0 -c machine
 
 # Read initialization results
 kubectl -n beer-factory logs job/kafka-topics
