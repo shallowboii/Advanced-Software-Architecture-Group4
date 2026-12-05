@@ -93,7 +93,8 @@ kubectl -n beer-factory scale statefulset/boiling --replicas=2
 ```
 
 Scaling back down stops the highest ordinal; Star stops sending it work after
-30 seconds of silence. Each type supports up to 64 machines.
+30 seconds of silence. Each type supports up to 64 machines. Trade-offs and
+known bugs: [machine discovery](../../docs/machine-discovery.md).
 
 ## Choose a scheduler
 

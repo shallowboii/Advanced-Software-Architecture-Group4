@@ -7,6 +7,8 @@
 /* The scheduler accepts a machine by publishing on "accept/<NAME>", e.g.
  * "accept/BOILING-1". Only then does the machine join Kafka. */
 #define HEARTBEAT_ACCEPT_TOPIC_PREFIX "accept/"
+/* A machine not accepted within this many real seconds gives up (exits). */
+#define HEARTBEAT_ACCEPT_TIMEOUT_S 600
 #define HEARTBEAT_NAME_LEN 32
 #define HEARTBEAT_PAYLOAD_SIZE (4 + HEARTBEAT_NAME_LEN)
 

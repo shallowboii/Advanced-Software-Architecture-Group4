@@ -69,6 +69,15 @@ def run(binary, machine="boiling", disconnect=False):
                 assert offset == len(body)
                 connection.sendall(b"\x20\x02\x00\x00")
 
+                # Before any heartbeat, it subscribes to its accept topic (QoS 1).
+                header, body = read_packet(connection)
+                assert header == 0x82  # SUBSCRIBE
+                packet_id = body[:2]
+                topic_size = struct.unpack("!H", body[2:4])[0]
+                assert body[4:4 + topic_size] == b"accept/" + expected_id
+                assert body[4 + topic_size:] == b"\x01"
+                connection.sendall(b"\x90\x03" + packet_id + b"\x01")  # SUBACK
+
                 arrivals = []
                 for _ in range(1 if disconnect else 2):
                     header, body = read_packet(connection)

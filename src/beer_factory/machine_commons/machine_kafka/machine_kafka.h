@@ -32,6 +32,7 @@
 #define KAFKA_KEY_LEN          16     /* machine id written as text */
 #define KAFKA_POLL_TIMEOUT_MS  1      /* keep controller loops fast for accelerated time */
 #define KAFKA_FLUSH_TIMEOUT_MS 10000  /* how long close waits for sending */
+#define KAFKA_JOINED_MESSAGE_ID "joined" /* IDLE status: commands can reach this machine now */
 
 /* What a message is about */
 typedef enum {

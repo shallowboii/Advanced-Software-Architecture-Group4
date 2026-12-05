@@ -1,4 +1,3 @@
-#include "../../machine_commons/machine_join.h"
 #include "../../machine_commons/simulation_clock.h"
 #include "heartbeat.h"
 #include "machine_kafka.h"
@@ -111,8 +110,11 @@ int main(int argc, char **argv) {
   char group_id[48];
   snprintf(group_id, sizeof(group_id), "%s-%d", MACHINE_TYPE, c.id);
   c.producer = kafka_producer_new(brokers);
-  /* Kafka is joined only after the scheduler accepts us (machine_join.h). */
-  machine_join_t join = {0};
+  /* Kafka is joined only once the scheduler accepts our heartbeats. */
+  rd_kafka_t *consumer = NULL;
+  int joined = 0;
+  time_t accept_deadline = 0;
+  printf("Waiting for the scheduler to accept this machine...\n");
 
   int status = EXIT_SUCCESS;
   while (1) {
@@ -124,16 +126,34 @@ int main(int argc, char **argv) {
     }
 
     c.now = simulation_clock_seconds(&now, seconds_per_sim_hour);
-    int joining = machine_join_update(&join, (uint64_t)now.tv_sec, brokers,
-                                      group_id, TOPIC);
-    if (joining < 0) {
-      status = EXIT_FAILURE;
-      break;
+    /* Join Kafka once accepted; give up if that takes too long. */
+    if (consumer == NULL) {
+      if (accept_deadline == 0)
+        accept_deadline = now.tv_sec + HEARTBEAT_ACCEPT_TIMEOUT_S;
+      if (heartbeat_accepted()) {
+        printf("Accepted; joining %s\n", TOPIC);
+        fflush(stdout);
+        consumer = kafka_consumer_new(brokers, group_id, TOPIC);
+      } else if (now.tv_sec >= accept_deadline) {
+        fprintf(stderr, "Not accepted by a scheduler within %d seconds.\n",
+                HEARTBEAT_ACCEPT_TIMEOUT_S);
+        status = EXIT_FAILURE;
+        break;
+      }
     }
-    if (joining > 0)
-      machine_join_announce(c.producer, TOPIC, MACHINE_TYPE, c.id);
-    if (join.consumer != NULL)
-      kafka_poll(join.consumer, on_message, &c);
+    /* Once commands can reach us, tell the scheduler we are ready. */
+    if (consumer != NULL && !joined && kafka_consumer_ready(consumer)) {
+      joined = 1;
+      kafka_message_t ready = {.type = KAFKA_IDLE,
+                               .machine_type = MACHINE_TYPE,
+                               .machine_id = c.id,
+                               .message_id = KAFKA_JOINED_MESSAGE_ID};
+      kafka_send(c.producer, TOPIC, &ready);
+      printf("Joined %s; ready for work\n", TOPIC);
+      fflush(stdout);
+    }
+    if (consumer != NULL)
+      kafka_poll(consumer, on_message, &c);
     rd_kafka_poll(c.producer, 0);
 
     if (c.tank.state != TANK_WAIT) {
@@ -163,7 +183,8 @@ int main(int argc, char **argv) {
   }
 
   heartbeat_destroy();
-  machine_join_close(&join);
+  if (consumer != NULL)
+    kafka_consumer_close(consumer);
   kafka_producer_close(c.producer);
   return status;
 }
