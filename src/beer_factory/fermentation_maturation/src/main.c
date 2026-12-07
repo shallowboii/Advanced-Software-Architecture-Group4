@@ -26,7 +26,8 @@ typedef struct {
 static void send_status(controller_t *c, kafka_type_t type) {
   kafka_message_t status = {0};
   status.type = type;
-  snprintf(status.machine_type, sizeof(status.machine_type), "%s", MACHINE_TYPE);
+  snprintf(status.machine_type, sizeof(status.machine_type), "%s",
+           MACHINE_TYPE);
   status.machine_id = c->id;
   memcpy(status.batch_id, c->batch_id, sizeof(status.batch_id));
   kafka_send(c->producer, TOPIC, &status);
@@ -54,7 +55,7 @@ static void on_message(const kafka_message_t *msg, void *context) {
   case KAFKA_STOP:
     tank_stop(&c->tank);
     printf("Fermentation stopped\n");
-    send_status(c, KAFKA_IDLE);
+    kafka_send_stop_ack(c->producer, TOPIC, msg, MACHINE_TYPE, c->batch_id);
     break;
 
   case KAFKA_FLUSH:

@@ -57,6 +57,18 @@ spec:
         - configMapRef:
             name: machine-config
       env:
+        - name: POSTGRES_JDBC_URL
+          value: jdbc:postgresql://postgres-cluster-rw:5432/app?sslmode=require
+        - name: POSTGRES_USER
+          valueFrom:
+            secretKeyRef:
+              name: postgres-cluster-app
+              key: username
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-cluster-app
+              key: password
         - name: MQTT_URI
           value: tcp://$(MQTT_HOST):$(MQTT_PORT)
         - name: MQTT_USERNAME

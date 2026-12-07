@@ -34,6 +34,17 @@ sudo k3s ctr images import /tmp/beer-factory-images.tar
 
 ## Deploy
 
+### Install operators
+Your cluster must be running already.
+
+Install CloudNativePG's Resources:
+```sh
+kubectl apply --server-side -f \
+    https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/main/releases/cnpg-1.31.0-rc1.yaml
+````
+
+### Start
+
 Use the same manifests for minikube and k3s:
 
 ```sh
@@ -107,10 +118,6 @@ args: ["GreedyScheduler", "48"]
 Use `StarScheduler` to choose Star and change the second argument for the batch
 count (1 through 100). This overrides the image's default arguments.
 
-The Pod uses `restartPolicy: Never`. A successful run ends with the Pod in
-`Completed`; a failed run stays failed for inspection. Kubernetes does not
-automatically launch another production run.
-
 To start another run, or apply a changed scheduler, batch count, or timescale,
 recreate the backend Pod after the current run has finished:
 
@@ -119,9 +126,6 @@ kubectl -n beer-factory delete pod backend --ignore-not-found
 kubectl apply -k deploy
 kubectl -n beer-factory logs -f pod/backend -c backend
 ```
-
-Pod arguments and most configuration references are immutable. Recreating an
-active backend loses its in-memory scheduling state and starts a new run.
 
 ## Simulation time
 
@@ -134,29 +138,29 @@ Kustomize injects it into all 29 controllers and the backend through `machine-co
 | `60` | One simulated hour per real minute | 336 real minutes |
 | `3600` | Real time | 336 real hours |
 
-Values must be integers from 1 to 2147483647. This replaces the old build-time
-`TIME_DIVISOR`; images do not need rebuilding when the setting changes. Recreate
-the backend Pod as described above and apply the manifests to roll out the new
-configuration. Do this while the plant is idle: controllers currently keep
-active batch state only in memory.
+## Machine failure and recovery
 
-For a host-run Java scheduler, first stop the backend Pod so only one scheduler
-controls the machines. Load the same configuration before starting Java, with
-the service port forwards below running:
+In `deploy/config/simulation.env`, injected through `machine-config`:
 
-```sh
-set -a
-. ./deploy/config/simulation.env
-set +a
-mvn -f backend/pom.xml compile exec:java -Dexec.args="6"
-# Alternatively add -Dexec.mainClass=StarScheduler.
+```dotenv
+# Timeout = missed heartbeats * 5 real seconds, independent of simulation speed.
+HEARTBEAT_MISSED_LIMIT=6
 ```
 
-Schedulers convert simulated hours to real `duration_s` values for mocks. Real
-controllers scale their own process clocks using the same environment variable.
-MQTT heartbeats do not follow this setting. They are sent immediately on the
-first update, then every **5 real seconds**, and the schedulers report a machine
-as silent after **30 real seconds**, at any simulation speed.
+Apply changes while idle using the backend Pod recreation steps above.
+
+```text
+Timeout           -> save TYPE-ID in Redis; fail active batch; block machine
+Heartbeat returns -> FLUSH
+IDLE after FLUSH  -> remove Redis marker; allow new work
+```
+
+Inspect pending machines:
+
+```sh
+kubectl -n beer-factory exec redis-0 -- redis-cli SMEMBERS brewery:stale_machines
+# Example members: BOILING-0, FERMENTATION_MATURATION-23
+```
 
 ## Access services
 

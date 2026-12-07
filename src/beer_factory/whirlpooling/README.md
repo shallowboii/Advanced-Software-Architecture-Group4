@@ -50,7 +50,8 @@ Topic `asaat67.machine.whirlpooling`, key = machine id. The machine handles only
 | Command | Whirlpool | Answer |
 | --- | --- | --- |
 | `start B-7` | runs for the default 1 h | `running`, then `idle` when done |
-| `stop`, `flush` | not handled yet | - |
+| `STOP` | cancels the current batch | `STOP_ACK` |
+| `FLUSH` | discards the current batch | `IDLE` |
 
 ### Run
 

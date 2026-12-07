@@ -1,0 +1,309 @@
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.function.IntFunction;
+import java.util.regex.Pattern;
+
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+
+import redis.clients.jedis.Jedis;
+
+public abstract class Scheduler {
+    private static final int MAX_BATCHES = 100;
+    private static final int DEFAULT_BATCHES = 6;
+    protected static final Plant.Step[] PLANT = Plant.STEPS;
+    protected static final int NUM_STEPS = PLANT.length;
+    protected static final int TANK_STEP = Plant.TANK_STEP;
+    protected static final int MAX_MACHINES = Plant.MAX_MACHINES;
+
+    protected enum StepState {
+        PENDING, SENT, RUNNING, DONE, FAILED
+    }
+
+    protected static final class Batch {
+        protected final int id;
+        protected int tank = -1;
+
+        private Batch(int id) {
+            this.id = id;
+        }
+    }
+
+    protected final int n;
+    protected int started;
+    protected final Batch[] batches;
+    protected final StepState[][] st;
+    protected final boolean[] failed;
+    protected final int[][] current = new int[NUM_STEPS][MAX_MACHINES];
+    protected Producer<String, byte[]> producer;
+    protected Jedis redis;
+    protected InventoryService inventory;
+    private Instant startedAt;
+    protected final SchedulerStore store = new SchedulerStore(() -> redis);
+    protected final MachineHeartbeats heartbeats = new MachineHeartbeats();
+    public final SchedulerRecovery recovery;
+
+    protected Scheduler(int count) {
+        if (count < 1 || count > MAX_BATCHES)
+            throw new IllegalArgumentException("batches must be 1.." + MAX_BATCHES);
+        n = count;
+        batches = new Batch[n];
+        st = new StepState[n][NUM_STEPS];
+        failed = new boolean[n];
+        for (int batch = 0; batch < n; batch++)
+            batches[batch] = new Batch(batch + 1);
+        for (StepState[] row : st)
+            Arrays.fill(row, StepState.PENDING);
+        for (int[] row : current)
+            Arrays.fill(row, -1);
+        recovery = SchedulerRecovery.forPlant(PLANT, Plant.Step::name, Plant.Step::count,
+                BackendConfig.ID_BASE, BackendConfig.TOPIC_PREFIX, () -> redis, () -> producer,
+                (machine, code, reason) -> onStatus(new Wire.Msg("ERROR", machine.type(), machine.id(),
+                        "", code, reason, Double.NaN, "")));
+    }
+
+    protected abstract void schedule();
+
+    protected int simHour() {
+        return startedAt == null ? 0
+                : (int) (Duration.between(startedAt, Instant.now()).toSeconds()
+                        / BackendConfig.SECONDS_PER_SIM_HOUR);
+    }
+
+    protected void log(String format, Object... args) {
+        System.out.printf("h%4d: %s%n", simHour(), String.format(format, args));
+    }
+
+    protected boolean available(int step, int machine) {
+        return recovery.available(PLANT[step].name(), machine + BackendConfig.ID_BASE);
+    }
+
+    protected int idleMachine(int step) {
+        for (int machine = 0; machine < PLANT[step].count(); machine++)
+            if (current[step][machine] < 0 && available(step, machine))
+                return machine;
+        return -1;
+    }
+
+    protected double durationSeconds(int step) {
+        return (double) PLANT[step].durationHours() * BackendConfig.SECONDS_PER_SIM_HOUR;
+    }
+
+    protected boolean sendStart(int batch, int step, int machine) {
+        if (!inventoryAllowsStart(step))
+            return false;
+        String batchId = "batch" + batches[batch].id;
+        int machineId = machine + BackendConfig.ID_BASE;
+        byte[] payload = Wire.encodeStart(PLANT[step].name(), machineId, batchId,
+                batchId + "-step" + (step + 1) + "-start", "duration_s", durationSeconds(step));
+        producer.send(new ProducerRecord<>(BackendConfig.topic(PLANT[step].name()),
+                String.valueOf(machineId), payload));
+        st[batch][step] = StepState.SENT;
+        current[step][machine] = batch;
+        log("%-16s machine %d START sent (batch %d)", PLANT[step].name(), machine + 1, batches[batch].id);
+        return true;
+    }
+
+    private boolean inventoryAllowsStart(int step) {
+        if (inventory == null)
+            return true;
+
+        Plant.Step stage = PLANT[step];
+        String input = Plant.inventoryInput(step);
+        try {
+            if (stage.outputCapacity() > 0 && inventory.getValue(stage.inventoryOutput()) >= stage.outputCapacity())
+                return false;
+            if (input == null)
+                return true;
+
+            // A dispatched START holds one input until RUNNING confirms consumption.
+            int pendingStarts = 0;
+            for (int batch : current[step])
+                if (batch >= 0 && st[batch][step] == StepState.SENT)
+                    pendingStarts++;
+            return inventory.getValue(input) > pendingStarts;
+        } catch (SQLException ex) {
+            throw inventoryFailure(step, "check stock", ex);
+        }
+    }
+
+    private void consumeInput(int step) {
+        String input = Plant.inventoryInput(step);
+        if (inventory == null || input == null)
+            return;
+        try {
+            if (inventory.decrement(input, 1).isEmpty())
+                throw new IllegalStateException("Inventory has no " + input + " for running " + PLANT[step].name());
+        } catch (SQLException ex) {
+            throw inventoryFailure(step, "consume " + input, ex);
+        }
+    }
+
+    private void produceOutput(int step) {
+        String output = PLANT[step].inventoryOutput();
+        if (inventory == null || output == null)
+            return;
+        try {
+            inventory.increment(output, 1);
+        } catch (SQLException ex) {
+            throw inventoryFailure(step, "produce " + output, ex);
+        }
+    }
+
+    private static IllegalStateException inventoryFailure(int step, String action, SQLException ex) {
+        return new IllegalStateException("Inventory could not " + action + " for " + PLANT[step].name()
+                + " (SQLSTATE " + ex.getSQLState() + ")", ex);
+    }
+
+    protected void onStatus(Wire.Msg message) {
+        String type = message.type();
+        if (!"IDLE".equals(type) && !"RUNNING".equals(type) && !"ERROR".equals(type))
+            return;
+        int step = Plant.stepOf(message.machineType());
+        int machine = message.machineId() - BackendConfig.ID_BASE;
+        if (step < 0 || machine < 0 || machine >= PLANT[step].count())
+            return;
+        int batch = current[step][machine];
+        if (batch < 0)
+            return;
+        int batchId = batches[batch].id;
+        if (!("batch" + batchId).equals(message.batchId())
+                && !("ERROR".equals(type) && message.batchId().isEmpty()))
+            return;
+
+        switch (type) {
+            case "RUNNING" -> {
+                if (st[batch][step] != StepState.SENT)
+                    return;
+                consumeInput(step);
+                st[batch][step] = StepState.RUNNING;
+                log("%-16s machine %d running (batch %d)", PLANT[step].name(), machine + 1, batchId);
+                store.started(step, machine, batchId, simHour());
+                if (step == TANK_STEP) {
+                    log("batch %d is in tank %d", batchId, machine + 1);
+                    store.tank(batchId, machine);
+                }
+                stepRunning(batch, step, machine);
+            }
+            case "IDLE" -> {
+                if (st[batch][step] != StepState.RUNNING)
+                    return;
+                produceOutput(step);
+                st[batch][step] = StepState.DONE;
+                current[step][machine] = -1;
+                log("%-16s machine %d done (batch %d)", PLANT[step].name(), machine + 1, batchId);
+                store.done(step);
+                if (step == TANK_STEP)
+                    log("tank %d is free", machine + 1);
+                if (step == NUM_STEPS - 1)
+                    log("batch %d is finished", batchId);
+                stepDone(batch, step, machine);
+            }
+            case "ERROR" -> {
+                st[batch][step] = StepState.FAILED;
+                failed[batch] = true;
+                current[step][machine] = -1;
+                batchFailed(batch);
+                System.err.printf("h%4d: ERROR %s machine %d (batch %d): %s %s%n", simHour(),
+                        PLANT[step].name(), machine + 1, batchId, message.errorCode(), message.errorReason());
+                store.error(step, machine, batchId, message.errorCode(), message.errorReason());
+            }
+        }
+    }
+
+    protected void stepRunning(int batch, int step, int machine) {
+    }
+
+    protected void stepDone(int batch, int step, int machine) {
+    }
+
+    protected void batchFailed(int batch) {
+    }
+
+    protected void pollHeartbeats() {
+        heartbeats.poll(recovery, store);
+    }
+
+    protected void consume(ConsumerRecord<String, byte[]> record) {
+        Wire.Msg message = Wire.decode(record.value());
+        if (!recovery.consumeStatus(record, message))
+            onStatus(message);
+    }
+
+    protected void pollKafka(Consumer<String, byte[]> consumer) {
+        for (var record : recovery.pollKafka(consumer, BackendConfig.POLL_TIMEOUT)) {
+            pollHeartbeats();
+            consume(record);
+        }
+    }
+
+    protected boolean allDone() {
+        if (started < n || recovery.hasPendingRecovery())
+            return false;
+        for (int batch = 0; batch < n; batch++)
+            if (!failed[batch] && st[batch][NUM_STEPS - 1] != StepState.DONE)
+                return false;
+        return true;
+    }
+
+    protected void printPlan() {
+    }
+
+    protected void printSummary(int failures) {
+        System.out.printf("%nActual: %d hours, batches started: %d, failed batches: %d%n",
+                simHour(), started, failures);
+    }
+
+    public int run() {
+        PostgresDatabase.initialize();
+        inventory = new InventoryService();
+        try (Jedis connection = BackendConfig.redis()) {
+            redis = connection;
+            redis.ping();
+            store.reset();
+            recovery.restoreRecoveries();
+            printPlan();
+            try (var kafkaProducer = BackendConfig.producer();
+                    var consumer = BackendConfig.consumer("brewery-scheduler");
+                    var mqtt = heartbeats) {
+                producer = kafkaProducer;
+                consumer.subscribe(Pattern.compile("^" + Pattern.quote(BackendConfig.TOPIC_PREFIX) + "machine\\..+"));
+                mqtt.connect();
+                Instant warmup = Instant.now();
+                while (Duration.between(warmup, Instant.now()).toSeconds() < 5) {
+                    pollKafka(consumer);
+                    pollHeartbeats();
+                }
+                startedAt = Instant.now();
+                while (!allDone()) {
+                    pollHeartbeats();
+                    schedule();
+                    pollKafka(consumer);
+                    pollHeartbeats();
+                }
+                int failures = 0;
+                for (boolean failure : failed)
+                    if (failure)
+                        failures++;
+                printSummary(failures);
+                return failures > 0 ? 1 : 0;
+            }
+        }
+    }
+
+    protected static void launch(String[] args, IntFunction<? extends Scheduler> factory) {
+        int result;
+        try {
+            int count = args.length > 0 ? Integer.parseInt(args[0]) : DEFAULT_BATCHES;
+            result = factory.apply(count).run();
+        } catch (RuntimeException ex) {
+            System.err.println("Scheduler failed: " + ex.getMessage());
+            result = 1;
+        }
+        System.exit(result);
+    }
+}

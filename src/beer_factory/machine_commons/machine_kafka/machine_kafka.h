@@ -19,6 +19,7 @@
 
 #include <librdkafka/rdkafka.h>
 #include <stddef.h>
+#include <stdio.h>
 
 /* Text sizes, including the closing '\0' */
 #define KAFKA_NAME_LEN   32   /* machine_type, error_code, param name */
@@ -44,7 +45,8 @@ typedef enum {
   /* Statuses: machine -> scheduler */
   KAFKA_IDLE,
   KAFKA_RUNNING,
-  KAFKA_ERROR
+  KAFKA_ERROR,
+  KAFKA_STOP_ACK /* appended to preserve existing wire ordinals */
 } kafka_type_t;
 
 typedef struct {
@@ -83,6 +85,17 @@ rd_kafka_t *kafka_producer_new(const char *brokers);
  * Successful queueing does not guarantee delivery; see delivery reports. */
 int kafka_send(rd_kafka_t *producer, const char *topic,
                const kafka_message_t *msg);
+
+/* STOP acknowledges the interrupted batch and echoes the command ID. */
+static inline int kafka_send_stop_ack(rd_kafka_t *producer, const char *topic,
+                                     const kafka_message_t *command,
+                                     const char *machine_type, const char *batch_id) {
+  kafka_message_t ack = {.type = KAFKA_STOP_ACK, .machine_id = command->machine_id};
+  snprintf(ack.machine_type, sizeof(ack.machine_type), "%s", machine_type);
+  snprintf(ack.batch_id, sizeof(ack.batch_id), "%.*s", KAFKA_BATCH_LEN - 1, batch_id);
+  snprintf(ack.message_id, sizeof(ack.message_id), "%.*s", KAFKA_ID_LEN - 1, command->message_id);
+  return kafka_send(producer, topic, &ack);
+}
 
 /* Wait until everything is sent, then free the producer. */
 void kafka_producer_close(rd_kafka_t *producer);

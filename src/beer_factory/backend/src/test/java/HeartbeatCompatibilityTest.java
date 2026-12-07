@@ -13,8 +13,8 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class HeartbeatCompatibilityTest {
-    @TempDir Path directory;
+public class HeartbeatCompatibilityTest {
+    @TempDir public Path directory;
 
     private static void run(String... command) throws Exception {
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
@@ -28,7 +28,7 @@ class HeartbeatCompatibilityTest {
         }
     }
 
-    @Test void bothSchedulersAcceptActualCPublisherBytesForEveryMachine() throws Exception {
+    @Test public void bothSchedulersAcceptActualCPublisherBytesForEveryMachine() throws Exception {
         Path mqtt = Path.of("../machine_commons/machine_mqtt").toAbsolutePath().normalize();
         run("make", "-s", "-C", mqtt.toString(), "build/test-heartbeat");
         Path fixtures = directory.resolve("heartbeats.bin");
@@ -43,22 +43,20 @@ class HeartbeatCompatibilityTest {
         for (int i = 0; i < expected.size(); i++) {
             byte[] payload = Arrays.copyOfRange(payloads, i * 36, (i + 1) * 36);
             assertEquals(0x12345678, ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN).getInt());
-            assertEquals(expected.get(i), GreedyScheduler.parseHeartbeatName(payload));
-            assertEquals(expected.get(i), StarScheduler.parseHeartbeatName(payload));
-            assertTrue(identities.add(GreedyScheduler.parseHeartbeatName(payload)));
+            assertEquals(expected.get(i), MachineHeartbeats.decode(payload));
+            assertTrue(identities.add(MachineHeartbeats.decode(payload)));
             for (int padding = 4 + expected.get(i).length(); padding < 36; padding++)
                 assertEquals(0, payload[padding], "Name must be NUL-terminated and zero-padded");
         }
     }
 
-    @Test void schedulersContinueRejectingLegacyAndTruncatedPayloads() {
+    @Test public void schedulersContinueRejectingLegacyAndTruncatedPayloads() {
         for (int length : new int[]{8, 35, 37}) {
-            assertEquals("", GreedyScheduler.parseHeartbeatName(new byte[length]));
-            assertEquals("", StarScheduler.parseHeartbeatName(new byte[length]));
+            assertEquals("", MachineHeartbeats.decode(new byte[length]));
         }
     }
 
-    @Test void simulatedSecondsConvertToRealNanosecondsWithoutRoundingToZero() {
+    @Test public void simulatedSecondsConvertToRealNanosecondsWithoutRoundingToZero() {
         assertEquals(1_388_889L, SimulationClock.realNanosForSimulatedSeconds(5, 1));
         assertEquals(8_333_334L, SimulationClock.realNanosForSimulatedSeconds(30, 1));
         assertEquals(83_333_334L, SimulationClock.realNanosForSimulatedSeconds(5, 60));
@@ -67,43 +65,22 @@ class HeartbeatCompatibilityTest {
         assertEquals(30_000_000_000L, SimulationClock.realNanosForSimulatedSeconds(30, 3600));
         assertEquals(17_895_697_058_333_334L,
                 SimulationClock.realNanosForSimulatedSeconds(30, Integer.MAX_VALUE));
-        assertTrue(GreedyScheduler.POLL_TIMEOUT.toNanos() < GreedyScheduler.HEARTBEAT_TIMEOUT_NS);
-        assertTrue(StarScheduler.POLL_TIMEOUT.toNanos() < StarScheduler.HEARTBEAT_TIMEOUT_NS);
+        assertTrue(BackendConfig.POLL_TIMEOUT.toNanos() < HeartbeatMonitor.TIMEOUT_NS);
     }
 
-    @Test void bothSchedulersExpireAtExactlyThirtyRealSeconds() {
-        // Heartbeats run on real time, so the timeout ignores SECONDS_PER_SIM_HOUR.
-        assertEquals(30_000_000_000L, GreedyScheduler.HEARTBEAT_TIMEOUT_NS);
-        assertEquals(30_000_000_000L, StarScheduler.HEARTBEAT_TIMEOUT_NS);
+    @Test public void bothSchedulersExpireAtConfiguredRealTimeout() {
+        long expected = 5_000_000_000L * HeartbeatMonitor.MISSED_LIMIT;
+        assertEquals(expected, HeartbeatMonitor.TIMEOUT_NS);
         long now = 100_000_000_000L;
-        GreedyScheduler.HbEntry greedyHealthy = new GreedyScheduler.HbEntry();
-        greedyHealthy.name = "BOILING-0";
-        greedyHealthy.lastSeenNanos = now - GreedyScheduler.HEARTBEAT_TIMEOUT_NS + 1;
-        GreedyScheduler.HbEntry greedySilent = new GreedyScheduler.HbEntry();
-        greedySilent.name = "MASHING-0";
-        greedySilent.lastSeenNanos = now - GreedyScheduler.HEARTBEAT_TIMEOUT_NS;
-        StarScheduler.HbEntry starHealthy = new StarScheduler.HbEntry();
-        starHealthy.name = "BOILING-0";
-        starHealthy.lastSeenNanos = now - StarScheduler.HEARTBEAT_TIMEOUT_NS + 1;
-        StarScheduler.HbEntry starSilent = new StarScheduler.HbEntry();
-        starSilent.name = "MASHING-0";
-        starSilent.lastSeenNanos = now - StarScheduler.HEARTBEAT_TIMEOUT_NS;
-        try {
-            GreedyScheduler.hbTab.addAll(List.of(greedyHealthy, greedySilent));
-            StarScheduler.hbTab.addAll(List.of(starHealthy, starSilent));
-            GreedyScheduler.expireHeartbeats(now);
-            StarScheduler.expireHeartbeats(now);
-            assertFalse(greedyHealthy.silent);
-            assertTrue(greedySilent.silent);
-            assertFalse(starHealthy.silent);
-            assertTrue(starSilent.silent);
-            GreedyScheduler.expireHeartbeats(now + 1);
-            StarScheduler.expireHeartbeats(now + 1);
-            assertTrue(greedyHealthy.silent);
-            assertTrue(starHealthy.silent);
-        } finally {
-            GreedyScheduler.hbTab.clear();
-            StarScheduler.hbTab.clear();
+        for (Scheduler scheduler : List.of(new GreedyScheduler(1), new StarScheduler(1))) {
+            scheduler.redis = new RecoveryRedis();
+            scheduler.recovery.heartbeat("BOILING-" + BackendConfig.ID_BASE, now - expected + 1);
+            scheduler.recovery.heartbeat("MASHING-" + BackendConfig.ID_BASE, now - expected);
+            scheduler.recovery.poll(now);
+            assertTrue(scheduler.available(2, 0));
+            assertFalse(scheduler.available(0, 0));
+            scheduler.recovery.poll(now + 1);
+            assertFalse(scheduler.available(2, 0));
         }
     }
 }

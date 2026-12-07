@@ -16,7 +16,10 @@ Receive errors, invalid payload sizes and immediate send failures are reported t
 | Type | Direction |
 | --- | --- |
 | `KAFKA_START`, `KAFKA_STOP`, `KAFKA_FLUSH` | command: scheduler → machine |
-| `KAFKA_IDLE`, `KAFKA_RUNNING`, `KAFKA_ERROR` | status: machine → scheduler |
+| `KAFKA_IDLE`, `KAFKA_RUNNING`, `KAFKA_ERROR`, `KAFKA_STOP_ACK` | status: machine → scheduler |
+
+STOP replies with `KAFKA_STOP_ACK` (6), preserving `message_id` and the interrupted
+`batch_id`. Deploy controllers and backend together; older controllers reply IDLE.
 
 ## API
 

@@ -8,6 +8,7 @@ resources:
   - kafka.yaml
   - redis.yaml
   - kafka-topics.yaml
+  - postgres.yaml
   - machines.yaml
   - tanks.yaml
   - backend.yaml
