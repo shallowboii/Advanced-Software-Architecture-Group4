@@ -1,7 +1,9 @@
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.function.IntFunction;
 import java.util.regex.Pattern;
 
@@ -46,6 +48,9 @@ public abstract class Scheduler {
     protected final SchedulerStore store = new SchedulerStore(() -> redis);
     protected final MachineHeartbeats heartbeats = new MachineHeartbeats();
     public final SchedulerRecovery recovery;
+    /** On: a machine is used while it heartbeats (any instance up to MAX_MACHINES).
+     *  Off: the planned PLANT machines are used without heartbeats (mocks, tests). */
+    protected boolean discovery = BackendConfig.MACHINE_DISCOVERY;
 
     protected Scheduler(int count) {
         if (count < 1 || count > MAX_BATCHES)
@@ -60,7 +65,8 @@ public abstract class Scheduler {
             Arrays.fill(row, StepState.PENDING);
         for (int[] row : current)
             Arrays.fill(row, -1);
-        recovery = SchedulerRecovery.forPlant(PLANT, Plant.Step::name, Plant.Step::count,
+        // Track every possible instance, not only the planned ones: machines join at run time.
+        recovery = SchedulerRecovery.forPlant(PLANT, Plant.Step::name, step -> MAX_MACHINES,
                 BackendConfig.ID_BASE, BackendConfig.TOPIC_PREFIX, () -> redis, () -> producer,
                 (machine, code, reason) -> onStatus(new Wire.Msg("ERROR", machine.type(), machine.id(),
                         "", code, reason, Double.NaN, "")));
@@ -79,11 +85,14 @@ public abstract class Scheduler {
     }
 
     protected boolean available(int step, int machine) {
-        return recovery.available(PLANT[step].name(), machine + BackendConfig.ID_BASE);
+        MachineId id = new MachineId(PLANT[step].name(), machine + BackendConfig.ID_BASE);
+        // With discovery, a machine exists once it heartbeats; it only does so after joining Kafka.
+        boolean present = discovery ? recovery.monitor.alive(id) : machine < PLANT[step].count();
+        return present && recovery.available(id.type(), id.id());
     }
 
     protected int idleMachine(int step) {
-        for (int machine = 0; machine < PLANT[step].count(); machine++)
+        for (int machine = 0; machine < MAX_MACHINES; machine++)
             if (current[step][machine] < 0 && available(step, machine))
                 return machine;
         return -1;
@@ -165,7 +174,7 @@ public abstract class Scheduler {
             return;
         int step = Plant.stepOf(message.machineType());
         int machine = message.machineId() - BackendConfig.ID_BASE;
-        if (step < 0 || machine < 0 || machine >= PLANT[step].count())
+        if (step < 0 || machine < 0 || machine >= MAX_MACHINES)
             return;
         int batch = current[step][machine];
         if (batch < 0)
@@ -241,6 +250,38 @@ public abstract class Scheduler {
         }
     }
 
+    /** Planned PLANT machines that do not heartbeat yet, e.g. "BOILING-0". */
+    protected List<String> missingMachines() {
+        List<String> missing = new ArrayList<>();
+        for (Plant.Step step : PLANT)
+            for (int machine = 0; machine < step.count(); machine++) {
+                MachineId id = new MachineId(step.name(), machine + BackendConfig.ID_BASE);
+                if (!recovery.monitor.alive(id))
+                    missing.add(id.name());
+            }
+        return missing;
+    }
+
+    /** The clock starts only once every planned machine is there, as in the experiments,
+     *  so makespans stay comparable. Extra machines may still join later. */
+    private void waitForPlannedMachines(Consumer<String, byte[]> consumer) {
+        if (!discovery)
+            return;
+        Instant nextLog = Instant.now();
+        List<String> missing;
+        while (!(missing = missingMachines()).isEmpty()) {
+            if (!Instant.now().isBefore(nextLog)) {
+                System.out.printf("Waiting for %d planned machines to join: %s%s%n", missing.size(),
+                        String.join(", ", missing.subList(0, Math.min(missing.size(), 6))),
+                        missing.size() > 6 ? ", ..." : "");
+                nextLog = Instant.now().plusSeconds(10);
+            }
+            pollKafka(consumer);
+            pollHeartbeats();
+        }
+        System.out.println("All planned machines have joined.");
+    }
+
     protected boolean allDone() {
         if (started < n || recovery.hasPendingRecovery())
             return false;
@@ -278,6 +319,7 @@ public abstract class Scheduler {
                     pollKafka(consumer);
                     pollHeartbeats();
                 }
+                waitForPlannedMachines(consumer);
                 startedAt = Instant.now();
                 while (!allDone()) {
                     pollHeartbeats();

@@ -3,8 +3,11 @@
 #include "mqtt.h"
 #include <stdint.h>
 
+/* A machine publishes its heartbeat on "register" until it has joined Kafka,
+ * then on "heartbeat". A heartbeat therefore also means "can take work". */
 #define HEARTBEAT_TOPIC "heartbeat"
-/* The scheduler accepts a machine by publishing on "accept/<NAME>", e.g.
+#define HEARTBEAT_REGISTER_TOPIC "register"
+/* The scheduler answers a register with "accept/<NAME>", e.g.
  * "accept/BOILING-1". Only then does the machine join Kafka. */
 #define HEARTBEAT_ACCEPT_TOPIC_PREFIX "accept/"
 /* A machine not accepted within this many real seconds gives up (exits). */

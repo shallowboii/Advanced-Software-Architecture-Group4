@@ -48,6 +48,7 @@ public class SchedulerRecoveryTest {
         scheduler.producer = producer;
         scheduler.redis = redis;
         scheduler.started = 1;
+        scheduler.discovery = false; // the planned machines, as without discovery
         prepareConsumer(scheduler.recovery);
         return scheduler;
     }
@@ -66,11 +67,15 @@ public class SchedulerRecoveryTest {
     }
 
     private void receiveHeartbeat(boolean useStar, String type, long time) {
+        receive(useStar, new MachineId(type, BackendConfig.ID_BASE).name(), time, false);
+    }
+
+    private void receive(boolean useStar, String name, long time, boolean register) {
         byte[] payload = new byte[36];
-        byte[] name = new MachineId(type, BackendConfig.ID_BASE).name().getBytes(StandardCharsets.US_ASCII);
-        System.arraycopy(name, 0, payload, 4, name.length);
+        byte[] bytes = name.getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(bytes, 0, payload, 4, bytes.length);
         Scheduler scheduler = scheduler(useStar);
-        scheduler.heartbeats.receive(payload, Instant.now(), time);
+        scheduler.heartbeats.receive(payload, Instant.now(), time, register);
         scheduler.pollHeartbeats();
     }
 
@@ -96,7 +101,8 @@ public class SchedulerRecoveryTest {
         assertEquals("1", lastError.get("batch"));
         String identity = new MachineId(type, BackendConfig.ID_BASE).name();
         assertEquals(Set.of(identity), redis.smembers(RedisMachineSet.STALE));
-        assertFalse(scheduler.allDone(), "The backend must stay alive to flush even its last failed batch");
+        // A silent machine may never return (scaled down); its marker stays in Redis for later runs.
+        assertTrue(scheduler.allDone(), "A silent machine must not keep the run alive");
         assertTrue(producer.history().isEmpty(), "FLUSH waits for a returning heartbeat");
         assertTrue(scheduler.failed[0]);
         assertEquals(Scheduler.StepState.FAILED, scheduler.st[0][step]);
@@ -201,5 +207,37 @@ public class SchedulerRecoveryTest {
         assertEquals("ENABLED", resumed.join().status());
         assertTrue(recovery.available("mashing", id));
         assertTrue(scheduler.allDone());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    public void anyInstanceOfAKnownTypeCanRegister(boolean useStar) {
+        var recovery = scheduler(useStar).recovery;
+        // Naming rule shared with the C machines: upper-case Kafka machine type, dash, ID.
+        for (var step : Plant.STEPS)
+            assertTrue(recovery.register(step.name().toUpperCase(java.util.Locale.ROOT) + "-" + BackendConfig.ID_BASE));
+        assertTrue(recovery.register(new MachineId("boiling", BackendConfig.ID_BASE + 1).name()), "extra instance");
+        assertFalse(recovery.register("UNKNOWN-0"));
+        assertFalse(recovery.register(new MachineId("boiling", BackendConfig.ID_BASE + Plant.MAX_MACHINES).name()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    public void machineThatRegistersAgainRestartedAndLostItsBatch(boolean useStar) {
+        Scheduler scheduler = scheduler(useStar);
+        scheduler.discovery = true;
+        receiveHeartbeat(useStar, "boiling", System.nanoTime());
+        scheduler.current[2][0] = 0;
+        scheduler.st[0][2] = Scheduler.StepState.RUNNING;
+
+        receive(useStar, new MachineId("boiling", BackendConfig.ID_BASE).name(), System.nanoTime(), true);
+        assertEquals("RESTARTED", lastError.get("code"));
+        assertTrue(scheduler.failed[0]);
+        assertEquals(-1, scheduler.current[2][0]);
+        assertEquals(-1, scheduler.idleMachine(2), "No work until it heartbeats, i.e. has joined Kafka again");
+
+        receiveHeartbeat(useStar, "boiling", System.nanoTime());
+        assertEquals(0, scheduler.idleMachine(2));
+        assertTrue(producer.history().isEmpty(), "A restarted process needs no FLUSH");
     }
 }

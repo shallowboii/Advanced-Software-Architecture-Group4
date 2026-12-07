@@ -10,7 +10,13 @@ import org.eclipse.paho.client.mqttv3.MqttMessage;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 
 public final class MachineHeartbeats implements AutoCloseable {
-    private record Observation(byte[] payload, Instant receivedAt, long receivedAtNanos) {
+    /** Machines publish on "register" until they have joined Kafka, then on "heartbeat".
+     *  The scheduler answers a register with an accept on "accept/<NAME>". */
+    public static final String HEARTBEAT_TOPIC = "heartbeat";
+    public static final String REGISTER_TOPIC = "register";
+    public static final String ACCEPT_TOPIC_PREFIX = "accept/";
+
+    private record Observation(byte[] payload, Instant receivedAt, long receivedAtNanos, boolean register) {
     }
 
     private final ConcurrentLinkedQueue<Observation> inbox = new ConcurrentLinkedQueue<>();
@@ -28,7 +34,11 @@ public final class MachineHeartbeats implements AutoCloseable {
     }
 
     public void receive(byte[] payload, Instant receivedAt, long receivedAtNanos) {
-        inbox.add(new Observation(payload, receivedAt, receivedAtNanos));
+        receive(payload, receivedAt, receivedAtNanos, false);
+    }
+
+    public void receive(byte[] payload, Instant receivedAt, long receivedAtNanos, boolean register) {
+        inbox.add(new Observation(payload, receivedAt, receivedAtNanos, register));
     }
 
     public void poll(SchedulerRecovery recovery, SchedulerStore store) {
@@ -37,6 +47,11 @@ public final class MachineHeartbeats implements AutoCloseable {
             String name = decode(observation.payload());
             if (name.isEmpty())
                 continue;
+            if (observation.register()) {
+                if (recovery.register(name))
+                    accept(name);
+                continue;
+            }
             recovery.heartbeat(name, observation.receivedAtNanos());
             store.heartbeat(name, observation.receivedAt());
         }
@@ -55,7 +70,8 @@ public final class MachineHeartbeats implements AutoCloseable {
 
                 @Override
                 public void messageArrived(String topic, MqttMessage message) {
-                    receive(message.getPayload(), Instant.now(), System.nanoTime());
+                    receive(message.getPayload(), Instant.now(), System.nanoTime(),
+                            REGISTER_TOPIC.equals(topic));
                 }
 
                 @Override
@@ -69,10 +85,21 @@ public final class MachineHeartbeats implements AutoCloseable {
             options.setUserName(BackendConfig.env("MQTT_USERNAME", "admin"));
             options.setPassword(BackendConfig.env("MQTT_PASSWORD", "admin123").toCharArray());
             client.connect(options);
-            client.subscribe("heartbeat", 0);
+            client.subscribe(new String[] { HEARTBEAT_TOPIC, REGISTER_TOPIC }, new int[] { 0, 0 });
         } catch (Exception ex) {
             System.err.println("MQTT unavailable, running without heartbeats: " + ex.getMessage());
             close();
+        }
+    }
+
+    /** Lets the machine join Kafka. QoS 1: the machine subscribed before registering. */
+    public void accept(String name) {
+        if (client == null)
+            return;
+        try {
+            client.publish(ACCEPT_TOPIC_PREFIX + name, new byte[] { 1 }, 1, false);
+        } catch (Exception ex) {
+            System.err.println("MQTT: accept for " + name + " failed: " + ex.getMessage());
         }
     }
 

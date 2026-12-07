@@ -24,6 +24,10 @@ public final class BackendConfig {
     public static final String TOPIC_PREFIX = env("TOPIC_PREFIX", "asaat67.");
     public static final int ID_BASE = Integer.parseInt(env("MACHINE_ID_BASE", "0"));
     public static final int SECONDS_PER_SIM_HOUR = SimulationClock.secondsPerHour();
+    /** Machines are used once they heartbeat (see docs/machine-discovery.md).
+     *  "off" uses the planned machines without heartbeats, e.g. for MockMachines. */
+    public static final boolean MACHINE_DISCOVERY =
+            !env("MACHINE_DISCOVERY", "on").equalsIgnoreCase("off");
     public static final Duration POLL_TIMEOUT = Duration.ofNanos(Math.min(100_000_000L,
             SimulationClock.realNanosForSimulatedSeconds(5, SECONDS_PER_SIM_HOUR)));
 

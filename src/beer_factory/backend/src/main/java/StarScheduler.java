@@ -10,7 +10,7 @@ public class StarScheduler extends Scheduler {
 
     protected int freeTankCount() {
         int count = 0;
-        for (int machine = 0; machine < PLANT[TANK_STEP].count(); machine++)
+        for (int machine = 0; machine < MAX_MACHINES; machine++)
             if (current[TANK_STEP][machine] < 0 && available(TANK_STEP, machine))
                 count++;
         return count;
@@ -19,7 +19,7 @@ public class StarScheduler extends Scheduler {
     protected int almostDoneCount() {
         long now = Instant.now().getEpochSecond();
         int count = 0;
-        for (int machine = 0; machine < PLANT[TANK_STEP].count(); machine++) {
+        for (int machine = 0; machine < MAX_MACHINES; machine++) {
             int batch = current[TANK_STEP][machine];
             if (batch >= 0 && st[batch][TANK_STEP] == StepState.RUNNING
                     && tankEnd[machine] - now <= (long) TANK_TIME_LEFT_LIMIT_HOURS * BackendConfig.SECONDS_PER_SIM_HOUR)

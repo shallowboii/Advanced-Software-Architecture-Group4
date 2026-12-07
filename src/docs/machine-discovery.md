@@ -1,58 +1,62 @@
 # Machine discovery: design, trade-offs and known issues
 
-Status: implemented on branch `feat/add_new_machine_instances` and tested on
-minikube on 5 December 2026. How to run it: `src/beer_factory/deploy/README.md`,
-section "How machines join".
+Status: on branch `feat/add_new_machine_instances`, on top of the merged
+`nicolaTasks` recovery (quarantine, FLUSH, operator STOP). How to run it:
+`src/beer_factory/deploy/README.md`, section "How machines join".
 
 ## What changed
 
 Before, the number of machines was fixed in the schedulers' `PLANT` table: one
 machine of each type and 24 tanks. Every controller joined its Kafka topic as
-soon as it started. MQTT heartbeats were only logged.
+soon as it started.
 
 Now a machine can be added while the factory runs, for example a second boiler
-with `kubectl scale statefulset/boiling --replicas=2`. The heartbeat is the way
-in:
+with `kubectl scale statefulset/boiling --replicas=2`. MQTT is the way in:
 
 ```
 machine                          RabbitMQ (MQTT)          scheduler
-   | heartbeat "BOILING-1" ------------> heartbeat -----------> |
-   |                                                           | known type?
-   | <-------------- accept/BOILING-1 <------------------------ |  (answers every heartbeat)
-   | joins Kafka topic asaat67.machine.boiling                 |
-   | waits for its partition                                   |
-   | IDLE, message_id "joined" ----------- Kafka -------------> | machine 1 usable
-   | <-------------------------------- START ------------------ |
-   |                                                           |
-   | heartbeats stop for 30 s                                  | no new work for it
+   | "BOILING-1" on register ----------------------------> | known type and ID?
+   | <------------------------------ accept/BOILING-1 ---- |  (answers each register)
+   | joins Kafka topic asaat67.machine.boiling             |
+   | waits for its partition                               |
+   | "BOILING-1" on heartbeat (every 5 s) ---------------> | joined: may get work
+   | <-------------------------------- START (Kafka) ----- |
+   |                                                       |
+   | heartbeats stop for 30 s                              | quarantined: batch fails,
+   |                                                       | FLUSH when it is back
 ```
+
+A machine registers (topic `register`) until its Kafka consumer has its
+partition, then sends heartbeats (topic `heartbeat`). Both use the same 36-byte
+payload. **A machine that heartbeats has joined.** The scheduler keeps no list
+of joined machines: it uses a machine while its heartbeats arrive.
 
 | Part | Where |
 | --- | --- |
-| Accept subscription, `heartbeat_accepted()` | `machine_commons/machine_mqtt/heartbeat.c` |
+| Register/heartbeat topic switch, 10-minute accept timeout | the controller loop in all six `*/src/main.c` |
+| Accept subscription, `heartbeat_accepted()`, `HEARTBEAT_REGISTER_TOPIC` | `machine_commons/machine_mqtt/heartbeat.{h,c}` |
 | `kafka_consumer_ready()` | `machine_commons/machine_kafka/machine_kafka.c` |
-| Join steps, 10-minute accept timeout, "joined" message | the controller loop in all six `*/src/main.c` |
-| Registry: joined, silent, 64 machines per type | `backend/.../MachineRegistry.java` |
-| Uses every joined machine; fails the batch of a restarted machine | `StarScheduler.java` |
-| Waits for its 29 planned machines; ignores extra ones | `GreedyScheduler.java` |
-| One StatefulSet per machine type; no machine wait in the backend Pod | `deploy/machines.yaml`, `deploy/backend.yaml` |
-| `MACHINE_DISCOVERY=off` for the mock machines | both schedulers |
+| Subscribes to `register`, sends accepts | `backend/.../MachineHeartbeats.java` |
+| `register()`: accept, `RESTARTED`, forget until the next heartbeat | `SchedulerRecovery.java`, `HeartbeatMonitor.forget()` |
+| A machine is usable while it heartbeats (`alive`), up to 64 per type | `Scheduler.available()` |
+| Both schedulers wait for the planned machines before the clock starts | `Scheduler.waitForPlannedMachines()` |
+| Star uses extra machines; Greedy keeps its plan | `StarScheduler.java`, `GreedyScheduler.java` |
+| One StatefulSet per machine type | `deploy/machines.yaml`, `deploy/tanks.yaml` |
+| `MACHINE_DISCOVERY=off` for the mock machines | `BackendConfig.java` |
 
 ## Effect on the architecture
 
-**MQTT moves from monitoring to the control path.** Heartbeats used to be
-optional: a machine without MQTT still worked. Now a machine that cannot reach
-RabbitMQ is never accepted, never joins Kafka, and exits after 10 minutes. And
-because Star gives no new work to silent machines, a RabbitMQ outage stops new
-work for the whole factory. RabbitMQ is therefore a single point of failure for
-production, not just for monitoring.
+**MQTT is on the control path.** A machine that cannot reach RabbitMQ is never
+accepted, never joins Kafka, and exits after 10 minutes. A running machine
+whose heartbeats stop is quarantined after 30 seconds: its batch fails and it
+gets work again only after a FLUSH. A RabbitMQ outage therefore stops the whole
+factory, not just monitoring.
 
-**The scheduler is also the registrar.** Machines wait for a scheduler before
-they use Kafka, so the start order is reversed: the backend no longer waits for
-the machines (`wait-for-machines` was removed, as it would deadlock), the
-schedulers wait instead. Without a running scheduler no machine joins; this
-fits central orchestration, but adds to the scheduler's role as a single point
-of failure.
+**The scheduler is also the registrar, but keeps no registry.** Machines wait
+for a scheduler before they use Kafka, so the backend does not wait for the
+machines (`wait-for-machines` was removed, as it would deadlock). Because
+"joined" is a property of the heartbeat topic, a new scheduler ("new run")
+finds the running machines within 5 seconds, with nothing stored.
 
 **Two protocols take part in one step.** Joining starts on MQTT and finishes on
 Kafka. Both sides depend on a naming rule that nothing enforces at build time:
@@ -60,29 +64,30 @@ the heartbeat name is the upper-case Kafka machine type plus the ID
 (`BOILING-1` belongs to `asaat67.machine.boiling`). A Java test checks the rule
 for every type in `PLANT`.
 
-**The heartbeat tactic now acts.** Before, silence was only logged. Now a
-silent machine gets no new work (Star), which is the availability tactic the
-course asks for, with the costs listed below.
+**The heartbeat tactic acts.** Silence leads to quarantine (Nicola's
+`HeartbeatMonitor`): the batch fails instead of waiting forever, and the
+machine is flushed before it is used again.
 
-**Star scales, Greedy does not.** Star decides at run time and uses machines
-as they join. Greedy computes its whole plan before the run for the fixed
-machines, so it cannot use extra machines and must wait until all 29 planned
-ones have joined. This difference matters for comparing the two schedulers in
-experiments.
+**Experiments stay comparable.** Both schedulers start their clock only once
+the planned 29 machines heartbeat, as in the experiments, where all machines
+were up before the run. With exactly those machines, scheduling is unchanged.
+Star also uses extra machines that join later; Greedy computes its plan for the
+planned machines and ignores extra ones.
 
 ## Trade-offs
 
 | Decision | Gained | Cost |
 | --- | --- | --- |
-| Machines join only when accepted (heartbeat first) | New machines are found automatically; a machine is used only once commands reach it | MQTT is required to start; machines wait while no scheduler runs |
-| Scheduler answers every heartbeat with an accept | A restarted machine is accepted again; no lost-accept case | About 6 extra MQTT messages per second for 29 machines |
+| Register until joined, then heartbeat | No accepts in normal running; a new scheduler finds running machines; a restart shows up as a new register | One more MQTT topic; MQTT is needed to start |
+| Heartbeat means joined (no Kafka "joined" message, no registry) | Nothing to remember or persist across scheduler restarts | The scheduler trusts the machine's topic choice; see bug 5 for the short gap |
+| Register while the machine had a batch fails it (`RESTARTED`) | A restart no longer leaves a batch waiting forever | The batch is lost instead of resumed |
 | One accept topic per machine (`accept/<NAME>`) | The broker filters; machines receive only their own accept | One RabbitMQ queue and binding per machine |
-| "joined" status after the Kafka partition arrives | No START is sent before the machine can read it | One more message type; `kafka_consumer_ready` in the library |
-| "joined" during a batch fails that batch (`RESTARTED`) | A restart no longer leaves a batch waiting forever | The batch is lost instead of resumed |
-| Silent machines get no new work | Work is not sent to machines that are probably gone | A broker problem looks like dead machines and stops new work |
+| Silence quarantines the machine (Nicola) | A vanished machine's batch fails; the machine is flushed before reuse | A broker problem looks like dead machines and fails running batches |
+| Silent quarantines do not keep the run alive | A scaled-down machine does not stop the run from ending | Its Redis marker (`brewery:stale_machines`) stays; it is flushed only if it returns |
 | Accept timeout of 10 minutes, then exit | A machine stuck waiting is restarted by Kubernetes | Without a scheduler, machines restart every 10 minutes (CrashLoopBackOff) |
+| Clock starts once the planned machines heartbeat | Makespans comparable with earlier experiments | A missing planned machine stops the run from starting (bug 3) |
 | StatefulSets: Pod ordinal = machine ID | Unique, stable IDs, hence unique Kafka groups and MQTT client IDs | See the next section |
-| Greedy keeps its fixed plan | Greedy's plan stays comparable with earlier runs | Greedy ignores extra machines and waits for all 29 |
+| Greedy keeps its fixed plan | Greedy's plan stays comparable with earlier runs | Greedy ignores extra machines |
 
 ## StatefulSets
 
@@ -97,12 +102,12 @@ Limits that follow:
 
 - **Only the highest number can be removed.** Scaling down always stops the
   last Pod (`boiling-1` before `boiling-0`). A specific broken machine cannot be
-  taken out by scaling.
+  taken out by scaling; use the operator STOP instead.
 - **Slow ordered start.** With `OrderedReady`, each Pod starts only when the
   one before it is ready. Each machine first runs a Kafka command-line check
-  (`wait-for-topics`), so the 24 tanks take about 15 minutes to start, and
-  machines join a running Star one by one. `Parallel` would be faster but puts
-  24 JVMs on a small node at once.
+  (`wait-for-topics`), so the 24 tanks take about 15 minutes to start. The
+  schedulers wait for them before the clock starts. `Parallel` would be faster
+  but puts 24 JVMs on a small node at once.
 - **Updates restart machines.** `kubectl rollout restart` or an image change
   replaces every Pod in turn. During a run this fails the batches of restarted
   machines (`RESTARTED`) and can trigger bug 1 below. Update machines only
@@ -110,55 +115,49 @@ Limits that follow:
 - **Some fields cannot be changed in place.** A StatefulSet's selector and
   service name are fixed. Changing them, or switching from the old
   Deployments, means deleting and recreating it.
-- **Scaling down loses work.** A machine removed during a batch never finishes
-  it (bug 2 below).
-- **Leftover Kafka groups.** A removed machine's consumer group (`boiling-1`)
-  stays in Kafka until it expires; this is harmless.
+- **Scaling down fails work.** A machine removed during a batch is quarantined
+  after 30 seconds and its batch fails.
+- **Leftovers.** A removed machine's consumer group (`boiling-1`) stays in Kafka
+  until it expires, and its quarantine marker stays in Redis
+  (`SREM brewery:stale_machines BOILING-1` removes it). Both are harmless.
 
 ## Known bugs
 
-1. **A restarted machine repeats an old command (found in the minikube test).**
-   A restarted machine uses the same Kafka group, so it continues where the
-   group stopped and runs commands sent to its earlier Pod. In the test,
-   `mashing-0` ran an old START for batch 4, which the scheduler had already
-   failed, then ignored the START for batch 5 because it was busy. Batch 5 waits
-   forever and nothing else is mashed.
-   *Proposed fix:* in `kafka_consumer_new`, start at the end of the topic when
-   the partition is assigned (librdkafka rebalance callback), so a machine only
-   acts on commands sent after it joined.
-2. **A machine that disappears during a batch blocks that batch.** Silence only
-   stops new work. If the machine never returns (scaled down, node lost), its
-   batch is never finished or failed, and `allDone()` is never reached.
-   *Possible fix:* fail the batches of a machine that stays silent longer than
-   a set time.
-3. **No MQTT reconnect, anywhere.** If the scheduler loses its MQTT connection
+1. **A restarted machine can repeat an old command (found in the minikube
+   test).** A restarted machine uses the same Kafka group, so it continues where
+   the group stopped and may run commands sent to its earlier Pod. Its register
+   now fails the old batch (`RESTARTED`), but an old START still in the topic is
+   executed. *Proposed fix:* in `kafka_consumer_new`, start at the end of the
+   topic when the partition is assigned (librdkafka rebalance callback), so a
+   machine only acts on commands sent after it joined.
+2. **No MQTT reconnect, anywhere.** If the scheduler loses its MQTT connection
    it only logs `connection lost, heartbeats disabled`; a machine stops sending
-   heartbeats after its first MQTT error. With discovery this matters more:
-   after 30 seconds every affected machine is silent and gets no new work, and
-   new machines can no longer be accepted. Only restarting the Pods recovers.
-4. **Extra machines of most types are never used by Star.** Star picks the
-   lowest-numbered idle machine. Mashing (2 hours, one batch at a time) limits
-   the brewhouse, so `boiling-0` is always free again before the next batch and
-   `boiling-1` stays idle. Extra tanks are used. Taking turns between idle
-   machines would show the extra machines working, but would not add
-   throughput.
-5. **Greedy waits forever for a missing planned machine.** It logs the missing
-   machines every 10 seconds but has no timeout.
-6. **Silence tracking stops at 64 machines in total** (`MAX_HEARTBEATS`).
-   Further machines are still accepted and used, but never marked silent.
-7. **Short gap when joining.** The partition is assigned a few milliseconds
+   after its first MQTT error. After 30 seconds every affected machine is
+   quarantined and its batch fails, and new machines can no longer register.
+   Only restarting the Pods recovers.
+3. **A missing planned machine stops the run from starting.** Both schedulers
+   log the missing machines every 10 seconds but have no timeout.
+4. **Extra machines are used only where they help.** Star picks the
+   lowest-numbered idle machine. A second mashing machine is used (two batches
+   mash at once), but a second boiler stays idle, because a single lauter tun
+   feeds it more slowly than one boiler works.
+5. **Short gap when joining.** The partition is assigned a few milliseconds
    before Kafka has worked out where the consumer starts reading. A START sent
-   in that gap would be missed. The scheduler sends only after "joined" has
-   travelled to it over Kafka, so this has not been seen in practice.
-8. **Machine numbers differ between logs and Redis.** Scheduler logs now show
-   the real ID (`machine 1` is `BOILING-1`); Redis records (`brewery:*`) still
-   store ID + 1.
+   in that gap would be missed. The machine heartbeats only after the
+   assignment, and the heartbeat must reach the scheduler before any START, so
+   this has not been seen in practice.
+6. **Machine numbers differ between logs and names.** Scheduler log lines and
+   Redis records say `machine N` with N = ID + 1 (kept for existing log
+   analysis); heartbeat names and the recovery logs use the ID (`BOILING-0`).
 
 ## Where to see it
 
-- **Joining:** scheduler log (`kubectl -n beer-factory logs pod/backend -c
-  backend | grep joined`) and machine logs (`Waiting...`, `Accepted...`,
-  `Joined...`). In Freelens: Workloads > Pods > a machine Pod > Logs.
+- **Dashboard:** `python deploy/scripts/dashboard.py` shows per machine whether
+  it registers or heartbeats (Joined), and registers/s and accepts/s, which
+  drop to 0 once every machine has joined.
+- **Joining:** machine logs (`Waiting...`, `Accepted...`, `Joined...`) and the
+  scheduler log (`heartbeat: first one from BOILING-1`). In Freelens:
+  Workloads > Pods > a machine Pod > Logs.
 - **Accepts:** RabbitMQ delivers each accept to its machine at once, so its
   `mqtt-subscription-<NAME>qos1` queue is always empty; only the message rates
   show traffic. To read accepts, bind a test queue to exchange `amq.topic` with

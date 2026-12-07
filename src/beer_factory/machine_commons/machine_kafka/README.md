@@ -30,7 +30,7 @@ STOP replies with `KAFKA_STOP_ACK` (6), preserving `message_id` and the interrup
 | `kafka_producer_close(producer)` | waits up to 10 s for outstanding messages, then frees the producer |
 | `kafka_consumer_new(brokers, group_id, topic)` | creates a consumer subscribed to one topic |
 | `kafka_poll(consumer, handler, context)` | waits up to 100 ms for one message, calls `handler(&msg, context)`, then commits. Returns 1 if handled, 0 if none came, -1 on a receive error or invalid payload |
-| `kafka_consumer_ready(consumer)` | 1 once the group gave the consumer its partition, 0 before (then stays 1). Commands sent earlier are never read, so a machine reports "joined" only once this is 1 |
+| `kafka_consumer_ready(consumer)` | 1 once the group gave the consumer its partition, 0 before (then stays 1). Commands sent earlier are never read, so a machine switches from registering to heartbeats (= joined) only once this is 1 |
 | `kafka_consumer_close(consumer)` | leaves the group and frees the consumer |
 
 `context` is passed through to your handler unchanged. Use it to reach your own state without globals.

@@ -20,6 +20,7 @@ public class SchedulerBehaviorTest {
         producer = new MockProducer<>(true, new StringSerializer(), new ByteArraySerializer());
         scheduler = star ? new StarScheduler(count) : new GreedyScheduler(count);
         scheduler.producer = producer;
+        scheduler.discovery = false; // the planned machines, as without discovery
         scheduler.redis = new RecoveryRedis() {
             @Override public long hset(String key, Map<String, String> values) { return 1; }
             @Override public long hset(String key, String field, String value) { return 1; }
@@ -144,5 +145,67 @@ public class SchedulerBehaviorTest {
         assertEquals("batch25", schedule().get(0).batchId());
         assertEquals(1, star.inFlight());
         assertFalse(star.canMash(), "The same future tank cannot also cover batch26");
+    }
+
+    private void heartbeat(String type, int machine) {
+        scheduler.recovery.heartbeat(new MachineId(type, BackendConfig.ID_BASE + machine).name(), System.nanoTime());
+    }
+
+    private void joinPlannedMachines() {
+        for (var step : Plant.STEPS)
+            for (int machine = 0; machine < step.count(); machine++)
+                heartbeat(step.name(), machine);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    public void withDiscoveryOnlyHeartbeatingMachinesGetWork(boolean star) {
+        setup(star, 1);
+        scheduler.discovery = true;
+        assertEquals(29, scheduler.missingMachines().size());
+        assertTrue(schedule().isEmpty(), "No machine has joined yet");
+        joinPlannedMachines();
+        assertTrue(scheduler.missingMachines().isEmpty());
+        assertEquals("mashing", schedule().get(0).machineType());
+    }
+
+    /** Every START of a run in which each step finishes at once, e.g. "boiling-0:batch3". */
+    private List<String> startSequence(boolean star, boolean discovery) {
+        setup(star, 6);
+        scheduler.discovery = discovery;
+        if (discovery) joinPlannedMachines();
+        List<String> starts = new ArrayList<>();
+        for (int iteration = 0; iteration < 400; iteration++) {
+            var commands = schedule();
+            if (commands.isEmpty()) break;
+            for (var command : commands) {
+                starts.add(command.machineType() + "-" + command.machineId() + ":" + command.batchId());
+                status(command, "RUNNING", command.batchId());
+                status(command, "IDLE", command.batchId());
+            }
+        }
+        return starts;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    public void discoveryWithThePlannedMachinesSchedulesLikeTheFixedPlant(boolean star) {
+        // Keeps earlier experiments valid: discovery alone must not change any decision.
+        List<String> fixed = startSequence(star, false);
+        assertEquals(6 * Plant.STEPS.length, fixed.size());
+        assertEquals(fixed, startSequence(star, true));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    public void onlyStarUsesAnExtraMachine(boolean star) {
+        setup(star, 2);
+        scheduler.discovery = true;
+        joinPlannedMachines();
+        heartbeat("mashing", 1);
+        List<Wire.Msg> commands = new ArrayList<>(schedule());
+        commands.addAll(schedule());
+        long onExtra = commands.stream().filter(c -> c.machineId() == BackendConfig.ID_BASE + 1).count();
+        assertEquals(star ? 1 : 0, onExtra, "Greedy keeps its plan for the planned machines");
     }
 }

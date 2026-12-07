@@ -35,7 +35,8 @@ def read_packet(connection):
 
 def run(binary, machine="boiling", disconnect=False):
     expected_id = (machine.upper() + "-7").encode()
-    expected_topic = b"heartbeat"
+    # No scheduler accepts it here, so it keeps publishing on "register".
+    expected_topic = b"register"
     # Run at the fastest simulation speed: heartbeats must still be 5 real seconds apart.
     seconds_per_hour = 1
     heartbeat_interval = 5

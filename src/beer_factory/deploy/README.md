@@ -79,22 +79,25 @@ Kafka topics exist.
 
 Machines do not use Kafka until a scheduler accepts them:
 
-1. A machine starts and sends MQTT heartbeats only (`Waiting for the scheduler
-   to accept this machine...`).
-2. The scheduler answers every heartbeat on `accept/<NAME>`, e.g.
+1. A machine starts and publishes on the MQTT topic `register` every 5 seconds
+   (`Waiting for the scheduler to accept this machine...`).
+2. The scheduler answers each register on `accept/<NAME>`, e.g.
    `accept/BOILING-1`.
 3. The machine joins its Kafka topic (`Accepted; joining ...`). Once commands
-   can reach it, it sends an IDLE status with message ID `joined` (`Joined ...;
-   ready for work`), and the scheduler logs `boiling machine 1 joined`.
-4. After 30 seconds without heartbeats the scheduler sends the machine no new
-   work. A machine that sends `joined` again while it had a batch restarted;
-   that batch fails instead of waiting forever.
+   can reach it (`Joined ...; ready for work`), it stops registering and sends
+   heartbeats on `heartbeat` instead. A machine that heartbeats has joined: the
+   scheduler logs `heartbeat: first one from BOILING-1` and may send it work.
+4. After 30 seconds without heartbeats the machine is quarantined: its batch
+   fails and it gets work again only after a FLUSH (see "Machine failure and
+   recovery"). A machine that registers again restarted; a batch it still had
+   fails with `RESTARTED` instead of waiting forever.
 
-So machines wait while no scheduler runs. A machine not accepted within 10
-minutes exits, and Kubernetes restarts it. `StarScheduler` uses every machine
-that joins, also ones added during a run. `GreedyScheduler` plans for one
-machine of each type and 24 tanks up front: it waits until those have joined
-and does not use extra machines.
+So machines wait while no scheduler runs, and a new scheduler ("new run") finds
+running machines through their heartbeats. A machine not accepted within 10
+minutes exits, and Kubernetes restarts it. Both schedulers start their clock
+only once the planned machines (one of each type and 24 tanks) heartbeat, so
+makespans stay comparable. `StarScheduler` also uses machines added later;
+`GreedyScheduler` keeps its plan and does not use extra machines.
 
 To add a machine of any type, scale its StatefulSet, e.g. a second boiler
 (`boiling-1`, machine ID 1):
@@ -103,8 +106,9 @@ To add a machine of any type, scale its StatefulSet, e.g. a second boiler
 kubectl -n beer-factory scale statefulset/boiling --replicas=2
 ```
 
-Scaling back down stops the highest ordinal; Star stops sending it work after
-30 seconds of silence. Each type supports up to 64 machines. Trade-offs and
+Scaling back down stops the highest ordinal; after 30 seconds of silence the
+scheduler quarantines it (`brewery:stale_machines`), and the run still ends.
+Each type supports up to 64 machines. Trade-offs and
 known bugs: [machine discovery](../../docs/machine-discovery.md).
 
 ## Choose a scheduler

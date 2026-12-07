@@ -196,7 +196,7 @@ public class HeartbeatMonitorTest {
         monitor = newMonitor(); // The first scheduler dies; only Redis survives.
         monitor.restoreRecoveries();
         assertFalse(monitor.available("boiling", ID));
-        assertTrue(monitor.hasPendingRecovery());
+        assertFalse(monitor.hasPendingRecovery(), "A silent machine may never return (scaled down)");
         assertTrue(monitor.available("fermentation_maturation", ID));
         monitor.flushRecovered(producer, 0);
         assertTrue(producer.history().isEmpty(), "Restored machines still wait for their own heartbeat");
@@ -205,6 +205,7 @@ public class HeartbeatMonitorTest {
         assertTrue(producer.history().isEmpty(), "A different machine with the same numeric ID must not match");
 
         monitor.heartbeat("BOILING-7", 0);
+        assertTrue(monitor.hasPendingRecovery(), "Back: wait for its FLUSH");
         monitor.flushRecovered(producer, 0);
         assertEquals("FLUSH", Wire.decode(producer.history().get(0).value()).type());
         assertEquals(Set.of("BOILING-7"), redis.smembers(HeartbeatMonitor.STALE_MACHINES_KEY));

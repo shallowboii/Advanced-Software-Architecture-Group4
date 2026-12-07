@@ -7,16 +7,22 @@ every 3 seconds.
 
 Machine table, one row per Pod:
 - Pod:        Kubernetes state (Ready, ImagePullBackOff, Init: wait-for-topics...)
-- Joined:     the scheduler logged "joined" for this machine (it can get work)
-- Work:       from the scheduler log: Working / Starting / Idle / last failure
-- Heartbeat:  when we last heard its MQTT heartbeat ourselves (own listener,
-              works without a scheduler)
+- Joined:     the machine publishes on "heartbeat": it has joined Kafka and can
+              get work (machines publish on "register" until then)
+- Work:       from the scheduler log: Working / Starting / Idle / last failure,
+              or the recovery step (quarantined, FLUSH sent, STOP sent), or
+              Quarantined / Stopped (Redis), or why it has not joined yet
+- Heartbeat:  when we last heard it on MQTT ourselves (own listener, works
+              without a scheduler)
 - Sched. saw: when the scheduler last recorded its heartbeat in Redis. If this
               falls behind "Heartbeat", no scheduler is listening.
 
-Tabs on the right: scheduler log (with filter), heartbeat/accept traffic,
-Redis keys and log, the selected machine's log, Kubernetes events.
+Tabs on the right: scheduler log (with filter; "recovery" shows quarantine,
+FLUSH, STOP and RESTARTED lines), heartbeat/register/accept traffic together
+with the scheduler's recovery steps, Redis keys and log, the selected machine's
+log, Kubernetes events.
 """
+import calendar
 import concurrent.futures
 import json
 import os
@@ -62,7 +68,7 @@ def kubectl_out(*args, **kw):
     return out if ok else ""
 
 
-# ---- MQTT: listen to heartbeats and accepts ourselves ------------------------
+# ---- MQTT: listen to heartbeats, registers and accepts ourselves -------------
 
 def mqtt_packet(header, body):
     length, size = b"", len(body)
@@ -88,12 +94,14 @@ def read_exact(sock, count):
 
 
 class HeartbeatListener:
-    """Subscribes to "heartbeat" and "accept/#" through a kubectl port-forward."""
+    """Subscribes to "heartbeat", "register" and "accept/#" through a kubectl
+    port-forward. A machine registers until it has joined Kafka, then heartbeats."""
 
     def __init__(self):
-        self.heard = {}          # BOILING-1 -> when we last heard its heartbeat
-        self.accepted = set()    # names the scheduler has accepted at least once
-        self.counts = {"heartbeat": 0, "accept": 0}
+        self.heard = {}          # BOILING-1 -> when we last heard it (either topic)
+        self.topic = {}          # BOILING-1 -> "register" or "heartbeat", the last one
+        self.accepted = set()    # accepted since it last started registering
+        self.counts = {"heartbeat": 0, "register": 0, "accept": 0}
         self.events = queue.Queue()
         self.state = "connecting..."
         self.show_all = False
@@ -124,9 +132,10 @@ class HeartbeatListener:
         sock.sendall(mqtt_packet(0x10, b"\x00\x04MQTT\x04\xc2\x00\x00"
                                  + mqtt_string(client_id) + mqtt_string("admin")
                                  + mqtt_string("admin123")))
-        # SUBSCRIBE (packet id 1) to "heartbeat" and "accept/#", both QoS 0
+        # SUBSCRIBE (packet id 1) to "heartbeat", "register" and "accept/#", all QoS 0
         sock.sendall(mqtt_packet(0x82, b"\x00\x01"
                                  + mqtt_string("heartbeat") + b"\x00"
+                                 + mqtt_string("register") + b"\x00"
                                  + mqtt_string("accept/#") + b"\x00"))
         sock.settimeout(None)
         self.state = "connected"
@@ -146,8 +155,11 @@ class HeartbeatListener:
             topic_end = 2 + struct.unpack("!H", body[:2])[0]
             topic = body[2:topic_end].decode(errors="replace")
             payload = body[topic_end + (2 if header & 6 else 0):]
+            name = payload[4:36].rstrip(b"\0").decode(errors="replace")
             if topic == "heartbeat":
-                self.on_heartbeat(payload[4:36].rstrip(b"\0").decode(errors="replace"))
+                self.on_heartbeat(name)
+            elif topic == "register":
+                self.on_register(name)
             elif topic.startswith("accept/"):
                 self.on_accept(topic[len("accept/"):])
 
@@ -156,12 +168,28 @@ class HeartbeatListener:
         last = self.heard.get(name)
         self.heard[name] = now
         self.counts["heartbeat"] += 1
+        if self.topic.get(name) != "heartbeat":
+            self.event(f"{name} joined (heartbeats now)")
+        self.topic[name] = "heartbeat"
         if last is None:
             self.event(f"first heartbeat from {name}")
         elif now - last > SILENT_S:
             self.event(f"{name} is back after {int(now - last)} s of silence")
         elif self.show_all:
             self.event(f"heartbeat  {name}")
+
+    def on_register(self, name):
+        self.heard[name] = time.time()
+        self.counts["register"] += 1
+        previous = self.topic.get(name)
+        self.topic[name] = "register"
+        if previous == "heartbeat":
+            self.accepted.discard(name)
+            self.event(f"{name} registers again: it restarted")
+        elif previous is None:
+            self.event(f"{name} registers")
+        elif self.show_all:
+            self.event(f"register  {name}")
 
     def on_accept(self, name):
         self.counts["accept"] += 1
@@ -175,9 +203,21 @@ class HeartbeatListener:
 # ---- reading the cluster -------------------------------------------------------
 
 LOG_HOUR = re.compile(r"^h\s*(\d+): ")
-LOG_MACHINE = re.compile(r"^h\s*\d+: (\w+)\s+machine (\d+) (START sent|running|done|joined)"
+LOG_MACHINE = re.compile(r"^h\s*\d+: (\w+)\s+machine (\d+) (START sent|running|done)"
                          r"(?: \(batch (\d+)\))?")
 LOG_ERROR = re.compile(r"^h\s*\d+: ERROR (\w+) machine (\d+) \(batch (\d+)\): (\S+)")
+# Recovery lines (HeartbeatMonitor, PendingMachineCommand) -> Work column text;
+# None = recovered. They name machines by ID: BOILING-1.
+RECOVERY = [
+    (re.compile(r"^heartbeat: (\S+) missed \d+ heartbeats; quarantined"), "Quarantined, FLUSH when back"),
+    (re.compile(r"^heartbeat: restored pending FLUSH for (\S+) from Redis"), "Quarantined, FLUSH when back"),
+    (re.compile(r"^heartbeat: (\S+) is back; FLUSH required"), "Back, FLUSH required"),
+    (re.compile(r"^control: (\S+) FLUSH sent"), "FLUSH sent, waiting for IDLE"),
+    (re.compile(r"^control: (\S+) STOP sent"), "STOP sent, waiting for STOP_ACK"),
+    (re.compile(r"^control: (\S+) (?:FLUSH|STOP) failed"), "Command not delivered, retrying"),
+    (re.compile(r"^heartbeat: (\S+) FLUSH complete; available"), None),
+]
+RECOVERY_FILTER = "quarantined|FLUSH|STOP|control:|RESTARTED"
 
 
 def split_timestamps(log):
@@ -190,27 +230,28 @@ def split_timestamps(log):
 
 
 def read_scheduler_log(lines):
-    """Per machine ("boiling", 0) -> (state, batch, joined_at), plus run summary.
-    joined_at is when the scheduler last logged "joined" for that machine."""
+    """Per machine ("boiling", 0) -> (state, batch), plus run summary and the
+    recovery state per machine ("BOILING-1" -> text). The log numbers machines
+    from 1 (machine ID + 1, with MACHINE_ID_BASE 0)."""
     work = {}
-    summary = {"hour": 0, "finished": 0, "failed": 0, "over": False}
-    for stamp, line in lines:
+    summary = {"hour": 0, "finished": 0, "failed": 0, "over": False, "recovery": {}}
+    for _stamp, line in lines:
+        for pattern, text in RECOVERY:
+            if m := pattern.match(line):
+                summary["recovery"][m.group(1)] = text
         if m := LOG_HOUR.match(line):
             summary["hour"] = int(m.group(1))
         if m := LOG_MACHINE.match(line):
             step, machine, what, batch = m.groups()
-            state = {"joined": "Idle", "START sent": "Starting", "running": "Working",
-                     "done": "Idle"}[what]
-            joined_at = stamp if what == "joined" else work.get((step, int(machine)), (0, 0, ""))[2]
-            work[(step, int(machine))] = (state, batch, joined_at)
+            state = {"START sent": "Starting", "running": "Working", "done": "Idle"}[what]
+            work[(step, int(machine) - 1)] = (state, batch)
         elif m := LOG_ERROR.match(line):
             step, machine, batch, code = m.groups()
-            joined_at = work.get((step, int(machine)), (0, 0, ""))[2]
-            work[(step, int(machine))] = (f"Idle (batch {batch} failed: {code})", None, joined_at)
+            work[(step, int(machine) - 1)] = (f"Idle (batch {batch} failed: {code})", None)
             summary["failed"] += 1
         elif re.search(r"batch \d+ is finished", line):
             summary["finished"] += 1
-        elif line.startswith("Actual:"):
+        elif line.startswith(("Actual:", "Planned makespan:")):
             summary["over"] = True
     return work, summary
 
@@ -220,7 +261,9 @@ def read_redis():
     script = "; ".join(
         [f'echo "== {k}"; redis-cli hgetall {k}' for k in REDIS_HASHES + ["brewery:heartbeat"]]
         + ['echo "== brewery:last_done_type"; redis-cli get brewery:last_done_type',
-           'echo "== brewery:batch_tank"; redis-cli hlen brewery:batch_tank'])
+           'echo "== brewery:batch_tank"; redis-cli hlen brewery:batch_tank',
+           'echo "== brewery:stale_machines"; redis-cli smembers brewery:stale_machines',
+           'echo "== brewery:stopped_machines"; redis-cli smembers brewery:stopped_machines'])
     out = kubectl_out("exec", "redis-0", "--", "sh", "-c", script)
     result, key, lines = {}, None, []
     for line in out.splitlines() + ["== end"]:
@@ -234,6 +277,9 @@ def read_redis():
               if k in REDIS_HASHES or k == "brewery:heartbeat"}
     hashes["brewery:last_done_type"] = (result.get("brewery:last_done_type") or ["-"])[0]
     hashes["brewery:batch_tank"] = (result.get("brewery:batch_tank") or ["0"])[0]
+    # Quarantined after missed heartbeats (FLUSH pending) / stopped by an operator
+    hashes["stale"] = set(result.get("brewery:stale_machines") or [])
+    hashes["stopped"] = set(result.get("brewery:stopped_machines") or [])
     return hashes
 
 
@@ -337,9 +383,10 @@ class Dashboard:
         self.messages = queue.Queue()
         self.selected_pod = None
         self.tab = "Scheduler log"
-        self.last_counts = (time.time(), {"heartbeat": 0, "accept": 0})
+        self.last_counts = (time.time(), {"heartbeat": 0, "register": 0, "accept": 0})
         self.silent_reported = set()
         self.scheduler_log = []   # [(UTC time, line)]
+        self.recovery_seen = (None, 0)  # (first log line, lines already reported)
 
         self.listener = HeartbeatListener()
         threading.Thread(target=self.listener.run, daemon=True).start()
@@ -423,9 +470,10 @@ class Dashboard:
         self.filter = tk.StringVar()
         self.filter.trace_add("write", lambda *a: self.show_scheduler_log())
         ttk.Entry(bar, textvariable=self.filter, width=30).pack(side="left", padx=4)
-        for word in ("ERROR", "joined", "heartbeat", "finished"):
+        for word, words in (("ERROR", "ERROR"), ("heartbeat", "heartbeat"),
+                            ("recovery", RECOVERY_FILTER), ("finished", "finished")):
             ttk.Button(bar, text=word, width=9,
-                       command=lambda w=word: self.filter.set(w)).pack(side="left")
+                       command=lambda w=words: self.filter.set(w)).pack(side="left")
         ttk.Button(bar, text="clear", width=6,
                    command=lambda: self.filter.set("")).pack(side="left")
         self.sched_text = self.text_box(sched)
@@ -435,7 +483,7 @@ class Dashboard:
         bar = ttk.Frame(beats)
         bar.pack(fill="x")
         self.show_all = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text="show every heartbeat and accept", variable=self.show_all,
+        ttk.Checkbutton(bar, text="show every heartbeat, register and accept", variable=self.show_all,
                         command=lambda: setattr(self.listener, "show_all",
                                                 self.show_all.get())).pack(side="left")
         self.beat_text = self.text_box(beats)
@@ -486,7 +534,8 @@ class Dashboard:
     def append_text(widget, line):
         at_bottom = widget.yview()[1] >= 0.999
         widget.configure(state="normal")
-        widget.insert("end", line + "\n", ("error",) if "silent" in line else ())
+        bad = any(word in line for word in ("silent", "quarantined", "RESTARTED", "failed"))
+        widget.insert("end", line + "\n", ("error",) if bad else ())
         if int(widget.index("end-1c").split(".")[0]) > 3000:
             widget.delete("1.0", "1000.0")
         widget.configure(state="disabled")
@@ -497,8 +546,9 @@ class Dashboard:
         words = self.filter.get().strip()
         # Show the real (UTC) time next to the simulated hour.
         lines = [f"{stamp[11:19]}  {line}" for stamp, line in self.scheduler_log]
-        if words:
-            lines = [l for l in lines if words.lower() in l.lower()]
+        if words:  # "a|b" shows lines containing a or b
+            options = [w for w in words.lower().split("|") if w]
+            lines = [l for l in lines if any(w in l.lower() for w in options)]
         self.set_text(self.sched_text, "\n".join(lines[-LOG_LINES:]) or "(no log)")
 
     # -- background work --
@@ -536,12 +586,14 @@ class Dashboard:
     # -- showing a snapshot --
     def show(self, snap):
         now = time.time()
+        self.report_recovery(snap["log"])
         self.scheduler_log = snap["log"]
         work, summary = read_scheduler_log(snap["log"])
         self.show_summary(snap, summary, now)
         backend = snap["backend"]
         scheduler_up = backend is not None and backend["status"].get("phase") == "Running"
-        self.show_machines(snap, work if scheduler_up else {}, now, scheduler_up)
+        self.show_machines(snap, work if scheduler_up else {},
+                           summary["recovery"] if scheduler_up else {}, now, scheduler_up)
         self.show_scheduler_log()
         self.show_redis(snap, now)
         if "pod_log" in snap and snap["selected_pod"] == self.selected_pod:
@@ -569,9 +621,9 @@ class Dashboard:
                 for k, v in self.listener.counts.items()}
         self.last_counts = (now, dict(self.listener.counts))
         self.mqtt.set(f"MQTT listener: {self.listener.state}   |   heartbeats {rate['heartbeat']:.1f}/s"
-                      f"   accepts {rate['accept']:.1f}/s")
+                      f"   registers {rate['register']:.1f}/s   accepts {rate['accept']:.1f}/s")
 
-    def show_machines(self, snap, work, now, scheduler_up):
+    def show_machines(self, snap, work, recovery, now, scheduler_up):
         saw = {name: int(t) for name, t in snap["redis"].get("brewery:heartbeat", {}).items()
                if t.isdigit()}
         seen = set()
@@ -587,30 +639,41 @@ class Dashboard:
                 heartbeat_name = step.upper() + "-" + str(machine_id)
                 status = pod_status(pod)
                 restarts = (pod["status"].get("containerStatuses") or [{}])[0].get("restartCount", 0)
-                state, batch, joined_at = work.get((step, machine_id), (None, None, ""))
-                # A "joined" from before this container started is stale (restart).
-                started = (((pod["status"].get("containerStatuses") or [{}])[0]
-                            .get("state") or {}).get("running") or {}).get("startedAt", "")
-                if state is not None and started[:19] > joined_at:
-                    state = None
+                state, batch = work.get((step, machine_id), (None, None))
                 heard = self.listener.heard.get(heartbeat_name)
-                if not scheduler_up:
-                    text = "Not joined (scheduler not running)"
-                elif state is None:
-                    text = ("Waiting for accept" if heartbeat_name not in self.listener.accepted
-                            else "Accepted, joining Kafka")
-                else:
-                    text = state + (f" (batch {batch})" if batch and state != "Idle" else "")
+                topic = self.listener.topic.get(heartbeat_name)
                 silent = heard is None or now - heard > SILENT_S
-                if status != "Ready" or (silent and state is not None):
+                # Machines register until they have joined Kafka, then heartbeat.
+                joined = topic == "heartbeat" and not silent
+                problem = True
+                if heartbeat_name in snap["redis"].get("stopped", ()):
+                    text = "Stopped by operator"
+                elif recovery.get(heartbeat_name):  # the scheduler's latest recovery step
+                    text = recovery[heartbeat_name]
+                elif heartbeat_name in snap["redis"].get("stale", ()):
+                    text = "Quarantined (FLUSH pending)"
+                elif topic is None:
+                    text = "Not heard on MQTT yet"
+                elif silent:
+                    text = f"Silent (last on {topic})"
+                else:
+                    problem = False
+                    if not joined:
+                        text = ("Accepted, joining Kafka" if heartbeat_name in self.listener.accepted
+                                else "Registering, waiting for accept")
+                    elif not scheduler_up:
+                        text = "Idle (no scheduler running)"
+                    else:
+                        text = (state or "Idle") + (f" (batch {batch})" if batch and state != "Idle" else "")
+                if status != "Ready" or problem:
                     tag = "bad"
-                elif state is None:
+                elif not joined:
                     tag = "waiting"
-                elif state in ("Working", "Starting"):
+                elif scheduler_up and state in ("Working", "Starting"):
                     tag, busy = "working", busy + 1
                 else:
                     tag = "idle"
-                values = (machine_id, status, restarts, "yes" if state else "no", text,
+                values = (machine_id, status, restarts, "yes" if joined else "no", text,
                           ago(heard, now), ago(saw.get(heartbeat_name), now))
                 if self.tree.exists(name):
                     self.tree.item(name, values=values, tags=(tag,))
@@ -643,6 +706,9 @@ class Dashboard:
                 values = dict(values, real_time=ago(int(values["real_time"]), now))
             lines.append(f"{title} ({key}):")
             lines += [f"    {k:<10} {v}" for k, v in values.items()] or ["    -"]
+        for key, title in (("stale", "Quarantined, FLUSH pending (brewery:stale_machines)"),
+                           ("stopped", "Stopped by operator (brewery:stopped_machines)")):
+            lines.append(f"{title}: {', '.join(sorted(redis.get(key, ()))) or '-'}")
         beats = redis.get("brewery:heartbeat", {})
         lines.append(f"Heartbeats recorded (brewery:heartbeat): {len(beats)} machines")
         for name, t in sorted(beats.items()):
@@ -650,6 +716,23 @@ class Dashboard:
         if "redis_log" in snap:
             lines += ["", "---- redis-0 log (last 100 lines) ----", snap["redis_log"]]
         self.set_text(self.redis_text, "\n".join(lines))
+
+    def report_recovery(self, log):
+        """Copy the scheduler's new recovery lines into the event list, next to
+        what the listener hears. A log with another first line is a new run."""
+        if not log:
+            return  # no scheduler, or kubectl failed: keep what was reported
+        first, count = self.recovery_seen
+        start = count if log[0] == first and len(log) >= count else 0
+        self.recovery_seen = (log[0], len(log))
+        for stamp, line in log[start:]:
+            if any(pattern.match(line) for pattern, _ in RECOVERY) or "RESTARTED" in line:
+                try:  # kubectl stamps are UTC; the event list uses local time
+                    when = time.strftime("%H:%M:%S", time.localtime(
+                        calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S"))))
+                except ValueError:
+                    when = stamp[11:19]
+                self.listener.events.put(f"{when} scheduler: {line}")
 
     def report_silence(self, now):
         for name, when in list(self.listener.heard.items()):

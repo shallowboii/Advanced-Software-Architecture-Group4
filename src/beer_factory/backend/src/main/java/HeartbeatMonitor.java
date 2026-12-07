@@ -78,6 +78,14 @@ public final class HeartbeatMonitor {
         return true;
     }
 
+    /** The machine restarted and is registering again: not alive until its next heartbeat.
+     *  A pending FLUSH stays. */
+    public void forget(MachineId machine) {
+        Entry e = entries.get(machine.name());
+        if (e != null)
+            e.seen = false;
+    }
+
     public void expire(long now) {
         for (Entry e : entries.values())
             if (e.seen && !e.silent && now - e.lastSeen >= timeout)
@@ -135,7 +143,9 @@ public final class HeartbeatMonitor {
         System.out.printf("heartbeat: %s FLUSH complete; available%n", e.machine.name());
     }
 
+    /** A FLUSH is in progress for a machine that is back. Silent machines do not count: a
+     *  removed (scaled-down) machine never returns; its marker stays in Redis instead. */
     public boolean hasPendingRecovery() {
-        return entries.values().stream().anyMatch(e -> e.command != null);
+        return entries.values().stream().anyMatch(e -> e.command != null && !e.silent);
     }
 }

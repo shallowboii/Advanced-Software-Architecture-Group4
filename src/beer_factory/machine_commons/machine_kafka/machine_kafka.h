@@ -33,7 +33,6 @@
 #define KAFKA_KEY_LEN          16     /* machine id written as text */
 #define KAFKA_POLL_TIMEOUT_MS  1      /* keep controller loops fast for accelerated time */
 #define KAFKA_FLUSH_TIMEOUT_MS 10000  /* how long close waits for sending */
-#define KAFKA_JOINED_MESSAGE_ID "joined" /* IDLE status: commands can reach this machine now */
 
 /* What a message is about */
 typedef enum {
@@ -117,8 +116,9 @@ int kafka_poll(rd_kafka_t *consumer, kafka_message_handler handler,
 /* Returns 1 once the group has given the consumer a partition of its topic,
  * 0 before that. kafka_consumer_new only asks to join; the partition comes a
  * few seconds later, during kafka_poll. Commands sent before that are never
- * read (a new consumer starts at the newest message), so a machine tells the
- * scheduler it has joined only once this returns 1. Once 1, it stays 1. */
+ * read (a new consumer starts at the newest message), so a machine switches
+ * from registering to heartbeats (= joined) only once this returns 1. Once 1,
+ * it stays 1. */
 int kafka_consumer_ready(rd_kafka_t *consumer);
 
 /* Leave the group and free the consumer. */

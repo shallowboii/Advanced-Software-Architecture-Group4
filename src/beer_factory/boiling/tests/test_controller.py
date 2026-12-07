@@ -81,6 +81,19 @@ class ControllerTests(unittest.TestCase):
         self.assertNotIn("Boiling complete", result.stdout)
         self.assertIn("SEND 3605 heartbeat", result.stdout)
 
+    def test_flush_discards_the_batch_and_answers_idle(self):
+        # The scheduler flushes a machine that comes back from quarantine and
+        # waits for an IDLE sent after its FLUSH.
+        result = self.run_controller("7", scenario="flush")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("KAFKA 4 B-1\n", result.stdout)
+        self.assertIn("Boiling flushed", result.stdout)
+        after_flush = result.stdout.split("Boiling flushed")[1]
+        self.assertEqual(result.stdout.count("KAFKA 3 "), 1)
+        self.assertIn("KAFKA 3 ", after_flush)
+        self.assertNotIn("Boiling complete", result.stdout)
+        self.assertIn("SEND 3605 heartbeat", result.stdout)
+
     def test_clock_failure_cleans_up_and_exits(self):
         result = self.run_controller("7", scenario="clock-error")
         self.assertNotEqual(result.returncode, 0)
@@ -115,28 +128,30 @@ class ControllerTests(unittest.TestCase):
         result = self.run_controller("7")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count("CONSUMER_NEW"), 1)
-        self.assertEqual(result.stdout.count("JOINED"), 1)
         self.assertIn("CONSUMER_NEW 0\n", result.stdout)
-        self.assertIn("JOINED 0\n", result.stdout)
+        # Joined in the same loop, so it never registers: it heartbeats right away.
+        self.assertIn("SEND 0 heartbeat\n", result.stdout)
+        self.assertNotIn(" register", result.stdout)
 
     def test_no_kafka_until_the_scheduler_accepts(self):
         result = self.run_controller("7", scenario="late-accept")
         self.assertEqual(result.returncode, 0, result.stderr)
         before_accept = result.stdout.split("CONSUMER_NEW")[0]
-        # Heartbeats go out while waiting, so the scheduler can find us...
-        self.assertIn("SEND 0 heartbeat", before_accept)
-        # ...but Kafka is joined only once accepted (4 s), then "joined" is sent.
+        # It registers while waiting, so the scheduler can find and accept us...
+        self.assertIn("SEND 0 register", before_accept)
+        # ...joins Kafka only once accepted (4 s), and then heartbeats instead.
         self.assertIn("CONSUMER_NEW 4\n", result.stdout)
-        self.assertIn("JOINED 4\n", result.stdout)
+        self.assertIn("SEND 5 heartbeat\n", result.stdout)
         # Starts sent before we joined never reach us.
         self.assertNotIn("Boiling started", result.stdout)
 
-    def test_joined_only_once_the_consumer_has_its_partition(self):
+    def test_registers_until_the_consumer_has_its_partition(self):
         result = self.run_controller("7", scenario="slow-join")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("CONSUMER_NEW 0\n", result.stdout)
-        self.assertIn("JOINED 4\n", result.stdout)
-        self.assertEqual(result.stdout.count("JOINED"), 1)
+        # Accepted at once, but commands reach us only from 4 s: keep registering.
+        self.assertIn("SEND 0 register\n", result.stdout)
+        self.assertIn("SEND 5 heartbeat\n", result.stdout)
 
     def test_gives_up_when_never_accepted(self):
         result = self.run_controller("7", scenario="no-accept")
@@ -144,8 +159,9 @@ class ControllerTests(unittest.TestCase):
         self.assertIn("Not accepted by a scheduler within 600 seconds", result.stderr)
         self.assertNotIn("CONSUMER_NEW", result.stdout)
         self.assertNotIn("CONSUMER_CLOSE", result.stdout)  # never joined
-        # Heartbeats kept going while it waited, and it cleans up.
-        self.assertIn("SEND 5 heartbeat", result.stdout)
+        # It kept registering while it waited, and it cleans up.
+        self.assertIn("SEND 5 register", result.stdout)
+        self.assertNotIn(" heartbeat", result.stdout)
         self.assertNotIn("SEND 3599", result.stdout)  # gave up at 600 s
         self.assertIn("DESTROY", result.stdout)
         self.assertIn("PRODUCER_CLOSE", result.stdout)

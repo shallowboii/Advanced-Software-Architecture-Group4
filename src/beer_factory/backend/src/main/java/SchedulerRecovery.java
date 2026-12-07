@@ -31,17 +31,19 @@ public final class SchedulerRecovery {
     private final StoppedMachines stops;
     private final Map<String, MachineId> catalog;
     private final String topicPrefix;
+    private final InterruptionHandler interrupt;
     private final ConcurrentLinkedQueue<Request> requests = new ConcurrentLinkedQueue<>();
 
     private SchedulerRecovery(HeartbeatMonitor monitor, Supplier<Producer<String, byte[]>> producer,
             Set<String> topics, Map<String, MachineId> catalog, String topicPrefix,
-            StoppedMachines stops) {
+            StoppedMachines stops, InterruptionHandler interrupt) {
         this.monitor = monitor;
         this.producer = producer;
         this.topics = topics;
         this.catalog = catalog;
         this.topicPrefix = topicPrefix;
         this.stops = stops;
+        this.interrupt = interrupt;
     }
 
     public static <S> SchedulerRecovery forPlant(S[] plant, Function<S, String> type, ToIntFunction<S> count,
@@ -61,7 +63,7 @@ public final class SchedulerRecovery {
         return new SchedulerRecovery(new HeartbeatMonitor(catalog, topicPrefix,
                 HeartbeatMonitor.TIMEOUT_NS,
                 machine -> interrupt.interrupt(machine, "E_HEARTBEAT", timeoutReason()), redis),
-                producer, topics, catalog, topicPrefix, stops);
+                producer, topics, catalog, topicPrefix, stops, interrupt);
     }
 
     private static String timeoutReason() {
@@ -75,6 +77,20 @@ public final class SchedulerRecovery {
 
     public void heartbeat(String name, long receivedAtNanos) {
         monitor.heartbeat(name, receivedAtNanos);
+    }
+
+    /**
+     * A machine registers after every start, until it has joined Kafka. Returns true if it
+     * should be accepted. It gets no work until it heartbeats (= joined), and a batch it
+     * still had was lost with the restart.
+     */
+    public boolean register(String name) {
+        MachineId machine = catalog.get(name);
+        if (machine == null)
+            return false;
+        monitor.forget(machine);
+        interrupt.interrupt(machine, "RESTARTED", "machine restarted during the batch");
+        return true;
     }
 
     public void poll(long nowNanos) {

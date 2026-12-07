@@ -1,5 +1,3 @@
-import java.util.Arrays;
-
 public final class Plant {
     private Plant() {
     }
@@ -17,7 +15,9 @@ public final class Plant {
             new Step("fermentation_maturation", 24, 336, "green_beer_batch", "unfiltered_beer", 0),
             new Step("filtering", 1, 2, "filtered_beer_batch", "finished_beer", 0)
     };
-    public static final int MAX_MACHINES = Arrays.stream(STEPS).mapToInt(Step::count).max().orElseThrow();
+    /** Instances per machine type the schedulers can use; count is only the planned number.
+     *  Extra instances join at run time (machine discovery). */
+    public static final int MAX_MACHINES = 64;
 
     public static String inventoryInput(int step) {
         return step == 0 ? null : STEPS[step - 1].inventoryOutput();

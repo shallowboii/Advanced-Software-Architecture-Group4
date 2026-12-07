@@ -96,6 +96,7 @@ int main(int argc, char **argv) {
   int joined = 0;
   time_t accept_deadline = 0;
   printf("Waiting for the scheduler to accept this machine...\n");
+  fflush(stdout);
 
   int mqtt_on = *heartbeat_init("WHIRLPOOLING", machine_number) == MQTT_OK;
   if (!mqtt_on) {
@@ -127,14 +128,9 @@ int main(int argc, char **argv) {
         break;
       }
     }
-    /* Once commands can reach us, tell the scheduler we are ready. */
+    /* Joined once commands can reach us; from now on heartbeats say so. */
     if (consumer != NULL && !joined && kafka_consumer_ready(consumer)) {
       joined = 1;
-      kafka_message_t ready = {.type = KAFKA_IDLE,
-                               .machine_type = MACHINE_TYPE,
-                               .machine_id = c.id,
-                               .message_id = KAFKA_JOINED_MESSAGE_ID};
-      kafka_send(c.producer, TOPIC, &ready);
       printf("Joined %s; ready for work\n", TOPIC);
       fflush(stdout);
     }
@@ -149,8 +145,10 @@ int main(int argc, char **argv) {
       send_status(&c, KAFKA_IDLE);
     }
 
-    /* Heartbeats run on real time, whatever the simulation speed. */
-    heartbeat_update(HEARTBEAT_TOPIC, (uint64_t)now.tv_sec);
+    /* Register until joined, then heartbeat; real time, whatever the
+     * simulation speed. */
+    heartbeat_update(joined ? HEARTBEAT_TOPIC : HEARTBEAT_REGISTER_TOPIC,
+                     (uint64_t)now.tv_sec);
     /* A short loop keeps the accelerated process clock accurate. */
     nanosleep(&(struct timespec){.tv_nsec = 100000}, NULL);
   }

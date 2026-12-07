@@ -63,7 +63,9 @@ session, a 60-second keep-alive, and no Last Will. It then subscribes (QoS 1)
 to `accept/<NAME>`, e.g. `accept/BOILING-1`, before any heartbeat is sent.
 Updates publish with QoS 1 and service MQTT I/O, which also receives messages.
 
-A scheduler accepts a machine by publishing any message on its accept topic.
+The topic is the caller's choice: controllers pass `HEARTBEAT_REGISTER_TOPIC`
+(`register`) until they have joined Kafka, then `HEARTBEAT_TOPIC`. The
+scheduler answers a register by publishing any message on the accept topic.
 `heartbeat_accepted()` then returns 1, and the machine may join Kafka. Messages
 on other topics are ignored. A new `heartbeat_init` starts unaccepted again. On initialization or runtime failure, the library reports
 the error and controllers can continue processing without heartbeats.
