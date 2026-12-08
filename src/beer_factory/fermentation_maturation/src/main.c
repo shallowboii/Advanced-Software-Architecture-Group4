@@ -13,11 +13,14 @@
 
 #define MACHINE_TYPE "fermentation_maturation"
 #define TOPIC "asaat67.machine." MACHINE_TYPE
+#define TANK_SLOT 0
 
 typedef struct {
   int id;
   rd_kafka_t *producer;
   tank_t tank;
+  /* This Pod is one tank: slot TANK_SLOT of its own model. The machine
+   * number (id) is only its name on Kafka and MQTT, so it may exceed 23. */
   tank_shared_t shared;
   char batch_id[KAFKA_BATCH_LEN];
   uint64_t now;
@@ -43,7 +46,7 @@ static void on_message(const kafka_message_t *msg, void *context) {
     if (c->tank.state != TANK_WAIT)
       return;
 
-    c->shared.chosen_tank = c->id;
+    c->shared.chosen_tank = TANK_SLOT;
     c->shared.clarified_wort_batches = 1;
     if (tank_start(&c->tank, c->now) != TANK_STARTED)
       return;
@@ -91,7 +94,7 @@ int main(int argc, char **argv) {
 
   controller_t c = {.id = (int)machine_number};
   if (tank_shared_init(&c.shared) != TANK_OK ||
-      tank_init(&c.tank, &c.shared, c.id) != TANK_OK) {
+      tank_init(&c.tank, &c.shared, TANK_SLOT) != TANK_OK) {
     fprintf(stderr, "Could not initialize tank.\n");
     return EXIT_FAILURE;
   }
