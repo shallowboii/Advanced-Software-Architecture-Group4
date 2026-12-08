@@ -156,6 +156,14 @@ public final class SchedulerRecovery {
         return result;
     }
 
+    /** The same request by machine name, e.g. ("stop", "BOILING-0"). */
+    public CompletableFuture<StoppedMachines.View> requestControl(String action, String name) {
+        MachineId machine = catalog.get(name);
+        if (machine == null)
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Unknown machine " + name));
+        return requestControl(action, machine.type(), machine.id());
+    }
+
     private void processRequests() {
         Request request;
         while ((request = requests.poll()) != null) {

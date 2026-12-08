@@ -64,6 +64,7 @@ public final class StoppedMachines {
             return; // Ignore old ACKs after confirmation or resume.
         command.accept(message, record);
         if (command.acknowledged()) {
+            System.out.printf("control: %s STOP_ACK received; stopped%n", machine.name());
             pending.remove(machine);
             refresh();
         }

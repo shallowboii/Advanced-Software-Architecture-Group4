@@ -17,6 +17,10 @@ Machine table, one row per Pod:
 - Sched. saw: when the scheduler last recorded its heartbeat in Redis. If this
               falls behind "Heartbeat", no scheduler is listening.
 
+Simulate (on the selected Pod): operator STOP / resume through the scheduler's
+MQTT "control" topic, and "Freeze heartbeats", which pauses the container for
+40 s so the scheduler quarantines it and FLUSHes it when it is back.
+
 Tabs on the right: scheduler log (with filter; "recovery" shows quarantine,
 FLUSH, STOP and RESTARTED lines), heartbeat/register/accept traffic together
 with the scheduler's recovery steps, Redis keys and log, the selected machine's
@@ -46,6 +50,8 @@ DEPLOY_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJECT_DIR = os.path.dirname(DEPLOY_DIR)
 MQTT_LOCAL_PORT = 18830  # our own port-forward to RabbitMQ's MQTT port
 SILENT_S = 30            # the schedulers' silence limit
+FREEZE_S = 40            # > SILENT_S (quarantine), < Kafka's 45 s session and MQTT's 90 s keep-alive
+MINIKUBE_PROFILE = os.environ.get("MINIKUBE_PROFILE", "beer-factory")
 POLL_S = 3
 LOG_LINES = 500          # lines shown in each log tab
 REDIS_HASHES = ["brewery:done_count", "brewery:last_started", "brewery:last_error"]
@@ -66,6 +72,53 @@ def kubectl(*args, stdin=None, timeout=30):
 def kubectl_out(*args, **kw):
     ok, out = kubectl(*args, **kw)
     return out if ok else ""
+
+
+def publish_control(command):
+    """Publish an operator command such as "stop BOILING-0" on the MQTT "control"
+    topic (QoS 1) through the listener's port-forward. The scheduler logs the result."""
+    with socket.create_connection(("127.0.0.1", MQTT_LOCAL_PORT), timeout=5) as sock:
+        client_id = "dashboard-control-" + secrets.token_hex(4)
+        sock.sendall(mqtt_packet(0x10, b"\x00\x04MQTT\x04\xc2\x00\x00"
+                                 + mqtt_string(client_id) + mqtt_string("admin")
+                                 + mqtt_string("admin123")))
+        connack = read_exact(sock, 4)
+        if connack[0] != 0x20 or connack[3] != 0:
+            raise ConnectionError(f"RabbitMQ refused the connection ({connack[3]})")
+        # PUBLISH, QoS 1, packet id 1; then wait for its PUBACK
+        sock.sendall(mqtt_packet(0x32, mqtt_string("control") + b"\x00\x01" + command.encode()))
+        if read_exact(sock, 4)[0] != 0x40:
+            raise ConnectionError("no PUBACK")
+        sock.sendall(b"\xe0\x00")  # DISCONNECT
+    return f'sent "{command}"; see the event list for the scheduler\'s answer'
+
+
+def pause_pod(pod, pause):
+    """Freeze (or thaw) the machine's container inside minikube: the process stops,
+    so it sends no heartbeats, as if it hung. Nothing in the cluster is changed."""
+    ok, container = kubectl("get", "pod", pod, "-o",
+                            "jsonpath={.status.containerStatuses[0].containerID}")
+    if not ok or "://" not in container:
+        return f"no container for {pod}: {container}"
+    runtime, cid = container.split("://", 1)
+    if runtime == "docker":
+        command = ["docker", "pause" if pause else "unpause", cid]
+    elif runtime == "containerd":
+        command = ["sudo", "ctr", "-n", "k8s.io", "task", "pause" if pause else "resume", cid]
+    else:
+        return f"pausing is not supported for the {runtime} runtime"
+    try:
+        r = subprocess.run(["minikube", "-p", MINIKUBE_PROFILE, "ssh", "--", *command],
+                           capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"failed: {error}"
+    return "done" if r.returncode == 0 else f"failed: {(r.stderr or r.stdout).strip()}"
+
+
+def machine_name(pod):
+    """Pod "fermentation-maturation-3" -> scheduler name "FERMENTATION_MATURATION-3"."""
+    machine_type, _, index = pod.rpartition("-")
+    return machine_type.replace("-", "_").upper() + "-" + index
 
 
 # ---- MQTT: listen to heartbeats, registers and accepts ourselves -------------
@@ -216,8 +269,12 @@ RECOVERY = [
     (re.compile(r"^control: (\S+) STOP sent"), "STOP sent, waiting for STOP_ACK"),
     (re.compile(r"^control: (\S+) (?:FLUSH|STOP) failed"), "Command not delivered, retrying"),
     (re.compile(r"^heartbeat: (\S+) FLUSH complete; available"), None),
+    (re.compile(r"^control: (\S+) STOP_ACK received; stopped"), None),
+    (re.compile(r"^operator: resume (\S+) -> ENABLED"), None),
 ]
-RECOVERY_FILTER = "quarantined|FLUSH|STOP|control:|RESTARTED"
+# Operator answers go to the event list only.
+OPERATOR = re.compile(r"^operator: ")
+RECOVERY_FILTER = "quarantined|FLUSH|STOP|control:|operator:|RESTARTED"
 
 
 def split_timestamps(log):
@@ -387,6 +444,7 @@ class Dashboard:
         self.silent_reported = set()
         self.scheduler_log = []   # [(UTC time, line)]
         self.recovery_seen = (None, 0)  # (first log line, lines already reported)
+        self.frozen = {}  # Pod -> when the dashboard unfreezes it
 
         self.listener = HeartbeatListener()
         threading.Thread(target=self.listener.run, daemon=True).start()
@@ -435,6 +493,16 @@ class Dashboard:
                    command=lambda: self.scale(-1)).pack(side="left", padx=4)
         ttk.Button(actions, text="Restart selected Pod", command=self.restart).pack(side="left")
         ttk.Label(actions, text="  (select a machine type or Pod first)").pack(side="left")
+        # Simulate the recovery paths on the selected Pod.
+        tests = ttk.Frame(left)
+        tests.pack(fill="x", pady=(0, 4))
+        ttk.Label(tests, text="Simulate:").pack(side="left")
+        ttk.Button(tests, text="Operator STOP", command=lambda: self.control("stop")
+                   ).pack(side="left", padx=2)
+        ttk.Button(tests, text="Operator resume", command=lambda: self.control("resume")
+                   ).pack(side="left", padx=2)
+        ttk.Button(tests, text=f"Freeze heartbeats {FREEZE_S} s", command=self.freeze
+                   ).pack(side="left", padx=2)
 
         self.tree = ttk.Treeview(left, columns=[c[0] for c in self.COLUMNS])
         self.tree.heading("#0", text="Machine")
@@ -646,10 +714,12 @@ class Dashboard:
                 # Machines register until they have joined Kafka, then heartbeat.
                 joined = topic == "heartbeat" and not silent
                 problem = True
-                if heartbeat_name in snap["redis"].get("stopped", ()):
-                    text = "Stopped by operator"
+                if name in self.frozen:
+                    text = f"Frozen by the dashboard ({int(self.frozen[name] - now)} s left)"
                 elif recovery.get(heartbeat_name):  # the scheduler's latest recovery step
                     text = recovery[heartbeat_name]
+                elif heartbeat_name in snap["redis"].get("stopped", ()):
+                    text = "Stopped by operator"
                 elif heartbeat_name in snap["redis"].get("stale", ()):
                     text = "Quarantined (FLUSH pending)"
                 elif topic is None:
@@ -726,7 +796,8 @@ class Dashboard:
         start = count if log[0] == first and len(log) >= count else 0
         self.recovery_seen = (log[0], len(log))
         for stamp, line in log[start:]:
-            if any(pattern.match(line) for pattern, _ in RECOVERY) or "RESTARTED" in line:
+            if (any(pattern.match(line) for pattern, _ in RECOVERY) or OPERATOR.match(line)
+                    or "RESTARTED" in line):
                 try:  # kubectl stamps are UTC; the event list uses local time
                     when = time.strftime("%H:%M:%S", time.localtime(
                         calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S"))))
@@ -772,6 +843,40 @@ class Dashboard:
             return
         pod = selection[0]
         self.do(f"Restart {pod}", lambda: kubectl("delete", "pod", pod, "--wait=false")[1])
+
+    def selected_pod_or_hint(self):
+        selection = self.tree.selection()
+        if not selection or selection[0] in TYPES:
+            self.status.set("Select a Pod first.")
+            return None
+        return selection[0]
+
+    def control(self, action):
+        """Operator STOP / resume through the scheduler's MQTT "control" topic."""
+        pod = self.selected_pod_or_hint()
+        if pod:
+            command = f"{action} {machine_name(pod)}"
+            self.do(command, lambda: publish_control(command))
+
+    def freeze(self):
+        """Pause the Pod's container for FREEZE_S seconds: the scheduler quarantines
+        the machine after SILENT_S, and sends it a FLUSH when it is heard again."""
+        pod = self.selected_pod_or_hint()
+        if not pod or pod in self.frozen:
+            return
+
+        def freeze_and_thaw():
+            result = pause_pod(pod, True)
+            if result != "done":
+                return result
+            self.frozen[pod] = time.time() + FREEZE_S
+            self.listener.event(f"{machine_name(pod)} frozen by the dashboard for {FREEZE_S} s")
+            time.sleep(FREEZE_S)
+            result = pause_pod(pod, False)
+            self.frozen.pop(pod, None)
+            self.listener.event(f"{machine_name(pod)} unfrozen: {result}")
+            return f"frozen for {FREEZE_S} s, then unfrozen ({result})"
+        self.do(f"Freeze {pod}", freeze_and_thaw)
 
     def shut_down(self):
         if messagebox.askyesno("Shut down", "Stop the scheduler and all machines?"):

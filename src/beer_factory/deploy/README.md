@@ -166,6 +166,24 @@ kubectl -n beer-factory exec redis-0 -- redis-cli SMEMBERS brewery:stale_machine
 # Example members: BOILING-0, FERMENTATION_MATURATION-23
 ```
 
+Operator STOP: publish `stop <NAME>` or `resume <NAME>` on the MQTT topic
+`control`. The scheduler fails the machine's batch, sends STOP and blocks the
+machine until it is resumed. Resume is refused until the STOP_ACK has arrived and
+the machine heartbeats. A stopped machine keeps the run from ending.
+
+```text
+stop BOILING-0    -> operator: stop BOILING-0 -> STOPPING; control: BOILING-0 STOP sent
+STOP_ACK          -> control: BOILING-0 STOP_ACK received; stopped
+resume BOILING-0  -> operator: resume BOILING-0 -> ENABLED
+```
+
+Try both paths from the dashboard (select a Pod, then "Simulate"):
+- **Operator STOP / Operator resume** publish on `control`.
+- **Freeze heartbeats 40 s** pauses the Pod's container inside minikube (`docker
+  pause`), so the machine is quarantined after 30 s and gets a FLUSH once it is
+  unpaused. It is unpaused after 40 s on purpose: the machine does not reconnect
+  to MQTT after 90 s of silence, and Kafka drops its consumer after 45 s.
+
 ## Access services
 
 If you need to port forward a service outside of the cluster's network:
