@@ -1,6 +1,6 @@
 """Beer factory control panel (Tkinter): machines, scheduler, Redis, heartbeats.
 
-    python deploy/scripts/dashboard.py
+    python dashboard/dashboard.py
 
 Needs only Python (with Tkinter) and kubectl pointed at the cluster. Refreshes
 every 3 seconds.
@@ -46,8 +46,8 @@ NAMESPACE = "beer-factory"
 MACHINES = "app.kubernetes.io/component=machine"
 TYPES = ["mashing", "lautering", "boiling", "whirlpooling",
          "fermentation-maturation", "filtering"]
-DEPLOY_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PROJECT_DIR = os.path.dirname(DEPLOY_DIR)
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # src/beer_factory
+DEPLOY_DIR = os.path.join(PROJECT_DIR, "deploy")
 MQTT_LOCAL_PORT = 18830  # our own port-forward to RabbitMQ's MQTT port
 SILENT_S = 30            # the schedulers' silence limit
 FREEZE_S = 40            # > SILENT_S (quarantine), < Kafka's 45 s session and MQTT's 90 s keep-alive

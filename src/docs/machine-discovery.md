@@ -152,7 +152,7 @@ Limits that follow:
 
 ## Where to see it
 
-- **Dashboard:** `python deploy/scripts/dashboard.py` shows per machine whether
+- **Dashboard:** `python dashboard/dashboard.py` shows per machine whether
   it registers or heartbeats (Joined), and registers/s and accepts/s, which
   drop to 0 once every machine has joined.
 - **Joining:** machine logs (`Waiting...`, `Accepted...`, `Joined...`) and the
