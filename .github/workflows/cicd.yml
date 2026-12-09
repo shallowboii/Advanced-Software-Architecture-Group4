@@ -249,6 +249,13 @@ jobs:
             docker tag "$IMAGE_REGISTRY/beer-factory-$image:$GITHUB_SHA" "docker.io/beer-factory/$image:dev"
             kind load docker-image "docker.io/beer-factory/$image:dev" --name beer-factory
           done
+      # deploy/postgres.yaml is a CloudNativePG "Cluster", so the operator and its
+      # CRDs must exist first (same command as in deploy/README.md).
+      - name: Install the CloudNativePG operator
+        run: kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/main/releases/cnpg-1.31.0-rc1.yaml
+      # Its webhook rejects new Clusters until the operator is running.
+      - name: Wait for the CloudNativePG operator
+        run: kubectl -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=5m
       - name: Deploy the factory (2 batches)
         run: kubectl apply -k .github/smoke-test
       # Covers startup and the run. A failed run shows up as a timeout.
