@@ -59,7 +59,7 @@ static void on_message(const kafka_message_t *msg, void *context) {
   case KAFKA_STOP:
     boiling_stop(&c->boiling);
     printf("Boiling stopped\n");
-    send_status(c, KAFKA_IDLE);
+    kafka_send_stop_ack(c->producer, TOPIC, msg, MACHINE_TYPE, c->batch_id);
     break;
 
   case KAFKA_FLUSH:
@@ -84,6 +84,7 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
 
   long machine_number = atoi(argv[1]);
+  //also problematic because i think we would have more than one machines
   if (machine_number < 0) {
     printf("Machine number must be >= 0\n");
     return EXIT_FAILURE;
@@ -104,12 +105,18 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
+  
   controller_t c = {.id = machine_number};
   boiling_init(&c.boiling, &c.batches);
   char group_id[48];
   snprintf(group_id, sizeof(group_id), "%s-%d", MACHINE_TYPE, c.id);
   c.producer = kafka_producer_new(brokers);
-  rd_kafka_t *consumer = kafka_consumer_new(brokers, group_id, TOPIC);
+  /* Kafka is joined only once the scheduler accepts our heartbeats. */
+  rd_kafka_t *consumer = NULL;
+  int joined = 0;
+  time_t accept_deadline = 0;
+  printf("Waiting for the scheduler to accept this machine...\n");
+  fflush(stdout);
 
   int status = EXIT_SUCCESS;
   while (1) {
@@ -121,7 +128,29 @@ int main(int argc, char **argv) {
     }
 
     c.now = simulation_clock_seconds(&now, seconds_per_sim_hour);
-    kafka_poll(consumer, on_message, &c);
+    /* Join Kafka once accepted; give up if that takes too long. */
+    if (consumer == NULL) {
+      if (accept_deadline == 0)
+        accept_deadline = now.tv_sec + HEARTBEAT_ACCEPT_TIMEOUT_S;
+      if (heartbeat_accepted()) {
+        printf("Accepted; joining %s\n", TOPIC);
+        fflush(stdout);
+        consumer = kafka_consumer_new(brokers, group_id, TOPIC);
+      } else if (now.tv_sec >= accept_deadline) {
+        fprintf(stderr, "Not accepted by a scheduler within %d seconds.\n",
+                HEARTBEAT_ACCEPT_TIMEOUT_S);
+        status = EXIT_FAILURE;
+        break;
+      }
+    }
+    /* Joined once commands can reach us; from now on heartbeats say so. */
+    if (consumer != NULL && !joined && kafka_consumer_ready(consumer)) {
+      joined = 1;
+      printf("Joined %s; ready for work\n", TOPIC);
+      fflush(stdout);
+    }
+    if (consumer != NULL)
+      kafka_poll(consumer, on_message, &c);
     rd_kafka_poll(c.producer, 0);
 
     if (c.boiling.state == BOILING_BOIL &&
@@ -131,14 +160,17 @@ int main(int argc, char **argv) {
       send_status(&c, KAFKA_IDLE);
     }
 
-    /* Heartbeats run on real time, whatever the simulation speed. */
-    heartbeat_update(HEARTBEAT_TOPIC, (uint64_t)now.tv_sec);
+    /* Register until joined, then heartbeat; real time, whatever the
+     * simulation speed. */
+    heartbeat_update(joined ? HEARTBEAT_TOPIC : HEARTBEAT_REGISTER_TOPIC,
+                     (uint64_t)now.tv_sec);
     /* A short loop keeps the accelerated process clock accurate. */
     nanosleep(&(struct timespec){.tv_nsec = 100000}, NULL);
   }
 
   heartbeat_destroy();
-  kafka_consumer_close(consumer);
+  if (consumer != NULL)
+    kafka_consumer_close(consumer);
   kafka_producer_close(c.producer);
   return status;
 }

@@ -8,6 +8,7 @@ resources:
   - kafka.yaml
   - redis.yaml
   - kafka-topics.yaml
+  - postgres.yaml
   - machines.yaml
   - tanks.yaml
   - backend.yaml
@@ -37,7 +38,6 @@ configMapGenerator:
     files:
       - config/topics.txt
       - scripts/wait-for-topics.sh
-      - scripts/wait-for-machines.sh
 
 secretGenerator:
   - name: messaging-credentials

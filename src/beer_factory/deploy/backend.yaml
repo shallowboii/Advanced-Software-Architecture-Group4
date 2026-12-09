@@ -28,14 +28,11 @@ spec:
         limits:
           cpu: 100m
           memory: 32Mi
-    - name: wait-for-machines
+    # Machines are not waited for here: they join only after the scheduler
+    # accepts their heartbeats, and the scheduler waits for them itself.
+    - name: wait-for-topics
       image: apache/kafka:4.4.0
-      command:
-        - /bin/sh
-        - -ec
-        - |
-          sh /bootstrap/wait-for-topics.sh
-          exec sh /bootstrap/wait-for-machines.sh
+      command: [/bin/sh, /bootstrap/wait-for-topics.sh]
       env:
         - name: KAFKA_HEAP_OPTS
           value: -Xms32m -Xmx128m
@@ -60,6 +57,18 @@ spec:
         - configMapRef:
             name: machine-config
       env:
+        - name: POSTGRES_JDBC_URL
+          value: jdbc:postgresql://postgres-cluster-rw:5432/app?sslmode=require
+        - name: POSTGRES_USER
+          valueFrom:
+            secretKeyRef:
+              name: postgres-cluster-app
+              key: username
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-cluster-app
+              key: password
         - name: MQTT_URI
           value: tcp://$(MQTT_HOST):$(MQTT_PORT)
         - name: MQTT_USERNAME

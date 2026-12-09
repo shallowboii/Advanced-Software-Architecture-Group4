@@ -3,8 +3,8 @@
 All six C controller types publish on the common `heartbeat` topic, matching the
 Java schedulers' subscription. `HEARTBEAT_TOPIC` in `heartbeat.h` supplies the
 controller topic. The first update publishes immediately, then every **5 real
-seconds**. Both Java schedulers flag silence at **30 real seconds** since the
-last received heartbeat.
+seconds**. Scheduler timeout: `HEARTBEAT_MISSED_LIMIT * 5` real seconds
+(default: 30). See [machine recovery](../../deploy/README.md#machine-failure-and-recovery).
 
 Heartbeats run on real time at every `SECONDS_PER_SIM_HOUR` setting. A heartbeat
 says the process is alive, which does not depend on how fast the simulated
@@ -59,8 +59,15 @@ heartbeat_destroy();
 ```
 
 Initialization opens TCP and queues MQTT CONNECT with credentials, a clean
-session, a 60-second keep-alive, and no Last Will. Updates publish with QoS 1
-and service MQTT I/O. On initialization or runtime failure, the library reports
+session, a 60-second keep-alive, and no Last Will. It then subscribes (QoS 1)
+to `accept/<NAME>`, e.g. `accept/BOILING-1`, before any heartbeat is sent.
+Updates publish with QoS 1 and service MQTT I/O, which also receives messages.
+
+The topic is the caller's choice: controllers pass `HEARTBEAT_REGISTER_TOPIC`
+(`register`) until they have joined Kafka, then `HEARTBEAT_TOPIC`. The
+scheduler answers a register by publishing any message on the accept topic.
+`heartbeat_accepted()` then returns 1, and the machine may join Kafka. Messages
+on other topics are ignored. A new `heartbeat_init` starts unaccepted again. On initialization or runtime failure, the library reports
 the error and controllers can continue processing without heartbeats.
 
 The library owns the socket and client mutex. `heartbeat_destroy()` is safe

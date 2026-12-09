@@ -32,6 +32,20 @@ uint8_t sendbuf[SENDBUFSZ], recvbuf[RECVBUFSZ];
 static uint64_t next_heartbeat_s;
 enum MQTTErrors mqtt_result = MQTT_OK;
 
+/* "accept/<NAME>", and whether the scheduler has published on it yet. */
+static char accept_topic[sizeof(HEARTBEAT_ACCEPT_TOPIC_PREFIX) +
+                         HEARTBEAT_NAME_LEN];
+static int accepted;
+
+/* MQTT-C calls this from mqtt_sync for every message received. */
+static void on_message(void **state, struct mqtt_response_publish *message) {
+  (void)state; /* not used */
+  size_t length = strlen(accept_topic);
+  if (message->topic_name_size == length &&
+      memcmp(message->topic_name, accept_topic, length) == 0)
+    accepted = 1;
+}
+
 /* Finish nonblocking TCP connection attempts within five seconds per address.
  */
 static int connect_broker(const char *host, const char *port) {
@@ -75,6 +89,7 @@ static int connect_broker(const char *host, const char *port) {
 
 enum MQTTErrors *heartbeat_init(char *machine_prefix, int machine_idx) {
   heartbeat_destroy();
+  accepted = 0;
   memset(mqtt_machine_name, 0, sizeof(mqtt_machine_name));
   if (machine_prefix == NULL) {
     mqtt_result = MQTT_ERROR_NULLPTR;
@@ -91,6 +106,8 @@ enum MQTTErrors *heartbeat_init(char *machine_prefix, int machine_idx) {
     mqtt_result = MQTT_ERROR_MALFORMED_REQUEST;
     return &mqtt_result;
   }
+  snprintf(accept_topic, sizeof(accept_topic), "%s%s",
+           HEARTBEAT_ACCEPT_TOPIC_PREFIX, mqtt_machine_name);
 
   const char *host = getenv("MQTT_HOST");
   const char *port = getenv("MQTT_PORT");
@@ -115,11 +132,10 @@ enum MQTTErrors *heartbeat_init(char *machine_prefix, int machine_idx) {
   /*
    *   client: MQTT client structure to initialize in place.
    *   socketfd: already connected, nonblocking socket to the broker.
-   *   NULL: no callback for incoming published messages; we only send
-   * heartbeats.
+   *   on_message: called for incoming messages; only the accept is expected.
    */
-  mqtt_result =
-      mqtt_init(&client, fd, sendbuf, SENDBUFSZ, recvbuf, RECVBUFSZ, NULL);
+  mqtt_result = mqtt_init(&client, fd, sendbuf, SENDBUFSZ, recvbuf, RECVBUFSZ,
+                          on_message);
 
   if (mqtt_result != MQTT_OK) {
     close(fd);
@@ -144,6 +160,12 @@ enum MQTTErrors *heartbeat_init(char *machine_prefix, int machine_idx) {
                              username[0] != '\0' ? username : NULL,
                              password[0] != '\0' ? password : NULL,
                              MQTT_CONNECT_CLEAN_SESSION, 60);
+
+  /* Listen for the scheduler's accept (QoS 1). Queued right after CONNECT
+   * and before any heartbeat, so the broker has the subscription before the
+   * scheduler can hear of this machine. */
+  if (mqtt_result == MQTT_OK)
+    mqtt_result = mqtt_subscribe(&client, accept_topic, 1);
 
   if (mqtt_result != MQTT_OK) {
     fprintf(stderr, "MQTT initialization: %s\n", mqtt_error_str(mqtt_result));
@@ -223,3 +245,5 @@ enum MQTTErrors *heartbeat_update(const char *topic, uint64_t now_s) {
 }
 
 enum MQTTErrors *heartbeat_status(void) { return &mqtt_result; }
+
+int heartbeat_accepted(void) { return accepted; }

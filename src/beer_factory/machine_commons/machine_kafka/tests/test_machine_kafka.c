@@ -122,10 +122,44 @@ static void test_send_results(void) {
   assert(producer_polls == 3);
 }
 
+/* The group gives the consumer its partition after a few polls. */
+static int assigned_partitions, assignment_calls;
+static rd_kafka_resp_err_t assignment_error;
+
+rd_kafka_resp_err_t rd_kafka_assignment(rd_kafka_t *handle,
+    rd_kafka_topic_partition_list_t **partitions) {
+  assert(handle == consumer);
+  ++assignment_calls;
+  if (assignment_error != RD_KAFKA_RESP_ERR_NO_ERROR)
+    return assignment_error;
+  *partitions = rd_kafka_topic_partition_list_new(1);
+  for (int i = 0; i < assigned_partitions; i++)
+    rd_kafka_topic_partition_list_add(*partitions, "asaat67.machine.boiling", i);
+  return RD_KAFKA_RESP_ERR_NO_ERROR;
+}
+
+static void test_ready_only_after_assignment(void) {
+  /* An error or no partition yet: not ready, and asked again next time */
+  assignment_error = RD_KAFKA_RESP_ERR__TRANSPORT;
+  assert(kafka_consumer_ready(consumer) == 0);
+  assignment_error = RD_KAFKA_RESP_ERR_NO_ERROR;
+  assert(kafka_consumer_ready(consumer) == 0);
+  assert(kafka_consumer_ready(consumer) == 0);
+  assert(assignment_calls == 3);
+
+  /* The partition arrives: ready, and remembered without asking again */
+  assigned_partitions = 1;
+  assert(kafka_consumer_ready(consumer) == 1);
+  assigned_partitions = 0; /* a later rebalance does not undo "joined" */
+  assert(kafka_consumer_ready(consumer) == 1);
+  assert(assignment_calls == 4);
+}
+
 int main(void) {
   test_receive_errors();
   test_receive_valid_message();
   test_send_results();
+  test_ready_only_after_assignment();
   puts("Kafka wrapper tests passed.");
   return 0;
 }

@@ -8,6 +8,25 @@ The real plant has one machine of each type, except for 24
 `fermentation_maturation` tanks numbered 0 through 23. Kubernetes configuration
 and shared simulation-time setup are documented in `../deploy/README.md`.
 
+Both schedulers extend `Scheduler` and implement `schedule()`; broker setup,
+heartbeats, Redis reporting and batch status handling are shared. `Plant` defines
+the process for schedulers and mocks.
+See [machine recovery](../deploy/README.md#machine-failure-and-recovery).
+
+## Machine control
+
+```java
+var scheduler = new StarScheduler(48);
+var recovery = scheduler.recovery;
+recovery.requestControl("stop", "mashing", 0);   // queued for the scheduler thread
+recovery.stoppedMachines();                    // STOPPING / STOPPED snapshot
+recovery.requestControl("resume", "mashing", 0);
+```
+
+Stops persist in `brewery:stopped_machines` until resume. `STOP_ACK` confirms the
+stop; the interrupted batch stays failed. Resume requires a live heartbeat and
+confirmed STOP/FLUSH.
+
 ## Docker
 
 From `src/beer_factory`, build with one command; no host Java or Maven is needed:
@@ -18,7 +37,7 @@ docker build -f backend/Dockerfile -t beer-factory/backend:dev .
 
 The build runs all backend tests, including the C/Java heartbeat compatibility
 test. The runtime image contains Java 17, the application classes and runtime
-dependencies. It starts `GreedyScheduler` with 48 batches by default, running
+dependencies. It starts `StarScheduler` with 48 batches by default, running
 as a non-root user.
 
 Run it on the Docker network containing your brokers. For a network named
@@ -29,7 +48,7 @@ docker run --rm --network beer-factory --env-file deploy/config/simulation.env \
   beer-factory/backend:dev
 ```
 
-To select Star and ten batches, append `StarScheduler 10` to that command.
+To select Greedy and ten batches, append `GreedyScheduler 10` to that command.
 To run the mock machines, append `MockMachines` instead. Java runs directly
 as the container's main process and receives container stop signals.
 
@@ -42,7 +61,7 @@ Redis, MQTT credential and simulation-time environment variables still apply.
 `deploy/scripts/images.sh` also builds, loads into Minikube, and exports the
 backend image alongside the six controller images. `kubectl apply -k deploy`
 starts the scheduler in a plain backend Pod. Choose the scheduler class and batch
-count through `args` in `deploy/backend.yaml` (default: `GreedyScheduler 48`).
+count through `args` in `deploy/backend.yaml` (default: `StarScheduler 48`).
 The Pod finishes after that run and is not restarted automatically. See the
 deployment README for recreating it to start another run.
 
@@ -62,10 +81,12 @@ mvn -f backend/pom.xml compile exec:java -Dexec.mainClass=MockMachines
 ```
 
 Wait for the mock's `ready` log, then start a scheduler in a second terminal
-with the same environment, for example:
+with the same environment. Mocks send no heartbeats, so they never join through
+machine discovery: turn it off, and the scheduler uses the fixed machine counts
+(one of each, 24 tanks), for example:
 
 ```sh
-mvn -f backend/pom.xml compile exec:java -Dexec.args="6"
+MACHINE_DISCOVERY=off mvn -f backend/pom.xml compile exec:java -Dexec.args="6"
 ```
 
 To inject an error use `-Dexec.args="--fail batch2:boiling"` on the mock command.

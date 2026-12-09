@@ -34,34 +34,82 @@ sudo k3s ctr images import /tmp/beer-factory-images.tar
 
 ## Deploy
 
+### Install operators
+Your cluster must be running already.
+
+Install CloudNativePG's Resources:
+```sh
+kubectl apply --server-side -f \
+    https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/main/releases/cnpg-1.31.0-rc1.yaml
+````
+
+### Start
+
 Use the same manifests for minikube and k3s:
 
 ```sh
 kubectl apply -k deploy
 kubectl -n beer-factory wait --for=condition=complete job/kafka-topics --timeout=600s
-kubectl -n beer-factory wait --for=condition=Available deployment \
+kubectl -n beer-factory rollout status statefulset \
   -l app.kubernetes.io/component=machine --timeout=600s
-kubectl -n beer-factory rollout status statefulset/fermentation-maturation --timeout=600s
 kubectl -n beer-factory wait --for=condition=Ready pod/backend --timeout=600s
 ```
 
-The cluster contains five single-machine Deployments and 24 tank Pods in the
-`fermentation-maturation` StatefulSet. Pod ordinals supply stable, zero-based
-machine IDs: `fermentation-maturation-0` through `fermentation-maturation-23`.
-Every tank has its own Kafka consumer group and MQTT client ID. Tank startup is
-ordered to limit concurrent Kafka CLI initialization on small nodes.
+Every machine type is a StatefulSet: `mashing`, `lautering`, `boiling`,
+`whirlpooling` and `filtering` with one Pod each, and `fermentation-maturation`
+with 24 tanks. Pod ordinals supply stable, zero-based machine IDs, e.g.
+`boiling-0` or `fermentation-maturation-23`. Every machine has its own Kafka
+consumer group and MQTT client ID. Startup is ordered to limit concurrent Kafka
+CLI initialization on small nodes.
 
-If upgrading the previous single-tank deployment, remove its controller before
-applying these manifests, so two processes cannot claim tank ID 0:
+If upgrading from the older manifests, remove their Deployments first, so two
+processes cannot claim the same machine ID:
 
 ```sh
-kubectl -n beer-factory delete deployment fermentation-maturation --ignore-not-found
+kubectl -n beer-factory delete deployment mashing lautering boiling whirlpooling \
+  filtering fermentation-maturation --ignore-not-found
 kubectl apply -k deploy
 ```
 
 The setup script also builds and loads the backend image. A plain `backend` Pod
-starts the selected scheduler after RabbitMQ and Redis are reachable, all Kafka
-topics exist, and all 29 machine consumers have partition assignments.
+starts the selected scheduler once RabbitMQ and Redis are reachable and all
+Kafka topics exist.
+
+## How machines join
+
+Machines do not use Kafka until a scheduler accepts them:
+
+1. A machine starts and publishes on the MQTT topic `register` every 5 seconds
+   (`Waiting for the scheduler to accept this machine...`).
+2. The scheduler answers each register on `accept/<NAME>`, e.g.
+   `accept/BOILING-1`.
+3. The machine joins its Kafka topic (`Accepted; joining ...`). Once commands
+   can reach it (`Joined ...; ready for work`), it stops registering and sends
+   heartbeats on `heartbeat` instead. A machine that heartbeats has joined: the
+   scheduler logs `heartbeat: first one from BOILING-1` and may send it work.
+4. After 30 seconds without heartbeats the machine is quarantined: its batch
+   fails and it gets work again only after a FLUSH (see "Machine failure and
+   recovery"). A machine that registers again restarted; a batch it still had
+   fails with `RESTARTED` instead of waiting forever.
+
+So machines wait while no scheduler runs, and a new scheduler ("new run") finds
+running machines through their heartbeats. A machine not accepted within 10
+minutes exits, and Kubernetes restarts it. Both schedulers start their clock
+only once the planned machines (one of each type and 24 tanks) heartbeat, so
+makespans stay comparable. `StarScheduler` also uses machines added later;
+`GreedyScheduler` keeps its plan and does not use extra machines.
+
+To add a machine of any type, scale its StatefulSet, e.g. a second boiler
+(`boiling-1`, machine ID 1):
+
+```sh
+kubectl -n beer-factory scale statefulset/boiling --replicas=2
+```
+
+Scaling back down stops the highest ordinal; after 30 seconds of silence the
+scheduler quarantines it (`brewery:stale_machines`), and the run still ends.
+Each type supports up to 64 machines. Trade-offs and
+known bugs: [machine discovery](../../docs/machine-discovery.md).
 
 ## Choose a scheduler
 
@@ -74,10 +122,6 @@ args: ["GreedyScheduler", "48"]
 Use `StarScheduler` to choose Star and change the second argument for the batch
 count (1 through 100). This overrides the image's default arguments.
 
-The Pod uses `restartPolicy: Never`. A successful run ends with the Pod in
-`Completed`; a failed run stays failed for inspection. Kubernetes does not
-automatically launch another production run.
-
 To start another run, or apply a changed scheduler, batch count, or timescale,
 recreate the backend Pod after the current run has finished:
 
@@ -86,9 +130,6 @@ kubectl -n beer-factory delete pod backend --ignore-not-found
 kubectl apply -k deploy
 kubectl -n beer-factory logs -f pod/backend -c backend
 ```
-
-Pod arguments and most configuration references are immutable. Recreating an
-active backend loses its in-memory scheduling state and starts a new run.
 
 ## Simulation time
 
@@ -101,33 +142,47 @@ Kustomize injects it into all 29 controllers and the backend through `machine-co
 | `60` | One simulated hour per real minute | 336 real minutes |
 | `3600` | Real time | 336 real hours |
 
-Values must be integers from 1 to 2147483647. This replaces the old build-time
-`TIME_DIVISOR`; images do not need rebuilding when the setting changes. Recreate
-the backend Pod as described above and apply the manifests to roll out the new
-configuration. Do this while the plant is idle: controllers currently keep
-active batch state only in memory.
+## Machine failure and recovery
 
-For a host-run Java scheduler, first stop the backend Pod so only one scheduler
-controls the machines. Load the same configuration before starting Java, with
-the service port forwards below running:
+In `deploy/config/simulation.env`, injected through `machine-config`:
 
-```sh
-set -a
-. ./deploy/config/simulation.env
-set +a
-mvn -f backend/pom.xml compile exec:java -Dexec.args="6"
-# Alternatively add -Dexec.mainClass=StarScheduler.
+```dotenv
+# Timeout = missed heartbeats * 5 real seconds, independent of simulation speed.
+HEARTBEAT_MISSED_LIMIT=6
 ```
 
-Schedulers convert simulated hours to real `duration_s` values for mocks. Real
-controllers scale their own process clocks using the same environment variable.
-MQTT heartbeats are sent immediately on the first update, then every **5 simulated
-seconds**, with a **30-simulated-second** silence timeout. To convert either
-duration to real seconds, multiply by `SECONDS_PER_SIM_HOUR / 3600`. At the default
-scale of `1`, these are approximately 1.389 ms and 8.333 ms; at `3600`, they are
-5 and 30 real seconds. Timers use subsecond precision; actual timing depends on
-CPU scheduling and I/O latency. MQTT connection keep-alive and heartbeat payload
-timestamps remain on real time.
+Apply changes while idle using the backend Pod recreation steps above.
+
+```text
+Timeout           -> save TYPE-ID in Redis; fail active batch; block machine
+Heartbeat returns -> FLUSH
+IDLE after FLUSH  -> remove Redis marker; allow new work
+```
+
+Inspect pending machines:
+
+```sh
+kubectl -n beer-factory exec redis-0 -- redis-cli SMEMBERS brewery:stale_machines
+# Example members: BOILING-0, FERMENTATION_MATURATION-23
+```
+
+Operator STOP: publish `stop <NAME>` or `resume <NAME>` on the MQTT topic
+`control`. The scheduler fails the machine's batch, sends STOP and blocks the
+machine until it is resumed. Resume is refused until the STOP_ACK has arrived and
+the machine heartbeats. A stopped machine keeps the run from ending.
+
+```text
+stop BOILING-0    -> operator: stop BOILING-0 -> STOPPING; control: BOILING-0 STOP sent
+STOP_ACK          -> control: BOILING-0 STOP_ACK received; stopped
+resume BOILING-0  -> operator: resume BOILING-0 -> ENABLED
+```
+
+Try both paths from the dashboard (select a Pod, then "Simulate"):
+- **Operator STOP / Operator resume** publish on `control`.
+- **Freeze heartbeats 40 s** pauses the Pod's container inside minikube (`docker
+  pause`), so the machine is quarantined after 30 s and gets a FLUSH once it is
+  unpaused. It is unpaused after 40 s on purpose: the machine does not reconnect
+  to MQTT after 90 s of silence, and Kafka drops its consumer after 45 s.
 
 ## Access services
 
@@ -143,10 +198,10 @@ kubectl -n beer-factory port-forward service/redis 6379:6379
 
 ```sh
 kubectl -n beer-factory logs job/kafka-topics
-kubectl -n beer-factory logs deployment/mashing -c machine
+kubectl -n beer-factory logs mashing-0 -c machine
 kubectl -n beer-factory logs fermentation-maturation-23 -c machine
 kubectl -n beer-factory logs pod/backend -c backend
-kubectl -n beer-factory logs pod/backend -c wait-for-machines
+kubectl -n beer-factory logs pod/backend -c wait-for-topics
 kubectl -n beer-factory exec redis-0 -- redis-cli ping
 kubectl -n beer-factory get events --sort-by=.lastTimestamp
 ```
@@ -160,8 +215,7 @@ Rebuild while the factory is idle. Recreating the backend starts a new run.
 ```sh
 sh deploy/scripts/images.sh build
 sh deploy/scripts/images.sh load-minikube
-kubectl -n beer-factory rollout restart deployment -l app.kubernetes.io/component=machine
-kubectl -n beer-factory rollout restart statefulset/fermentation-maturation
+kubectl -n beer-factory rollout restart statefulset -l app.kubernetes.io/component=machine
 kubectl -n beer-factory delete pod backend --ignore-not-found
 kubectl apply -k deploy
 ```
@@ -199,7 +253,7 @@ kubectl delete namespace beer-factory
 kubectl -n beer-factory describe pod POD_NAME
 
 # Follow the mashing worker's output
-kubectl -n beer-factory logs -f deployment/mashing -c machine
+kubectl -n beer-factory logs -f mashing-0 -c machine
 
 # Read initialization results
 kubectl -n beer-factory logs job/kafka-topics

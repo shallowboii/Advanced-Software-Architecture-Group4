@@ -57,7 +57,6 @@ int kafka_send(rd_kafka_t *producer, const char *topic,
 
   /* 2. Queue the message; librdkafka sends it in the background.
    *    MSG_F_COPY: it keeps its own copy, so msg can be reused right away. */
-  // TODO(marton): payload format (JSON fields); for now the raw struct
   rd_kafka_resp_err_t error = rd_kafka_producev(
       producer, RD_KAFKA_V_TOPIC(topic), RD_KAFKA_V_KEY(key, strlen(key)),
       RD_KAFKA_V_VALUE((void *)msg, sizeof(*msg)),
@@ -155,6 +154,26 @@ int kafka_poll(rd_kafka_t *consumer, kafka_message_handler handler,
   /* 4. Free it */
   rd_kafka_message_destroy(received);
   return 1;
+}
+
+int kafka_consumer_ready(rd_kafka_t *consumer) {
+  /* Remember the answer: the check allocates, and loops call it often */
+  static const rd_kafka_t *ready_consumer;
+  if (consumer == ready_consumer)
+    return 1;
+
+  /* 1. Ask which partitions the group gave us so far */
+  rd_kafka_topic_partition_list_t *partitions = NULL;
+  if (rd_kafka_assignment(consumer, &partitions) !=
+      RD_KAFKA_RESP_ERR_NO_ERROR)
+    return 0;
+
+  /* 2. One partition is enough: every machine topic has exactly one */
+  int ready = partitions->cnt > 0;
+  rd_kafka_topic_partition_list_destroy(partitions);
+  if (ready)
+    ready_consumer = consumer;
+  return ready;
 }
 
 void kafka_consumer_close(rd_kafka_t *consumer) {
