@@ -47,6 +47,17 @@ public final class SchedulerStore {
         write("last_error", () -> redis.get().hset("brewery:last_error", values));
     }
 
+    /** What the API shows of the values above, read through the caller's own connection. */
+    public static Map<String, Object> read(Jedis redis) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("doneCount", redis.hgetAll("brewery:done_count"));
+        values.put("lastDoneType", redis.get("brewery:last_done_type"));
+        values.put("batchesWithTank", redis.hlen("brewery:batch_tank"));
+        values.put("lastStarted", redis.hgetAll("brewery:last_started"));
+        values.put("lastError", redis.hgetAll("brewery:last_error"));
+        return values;
+    }
+
     private Map<String, String> event(int step, int machine, int batchId) {
         Map<String, String> values = new LinkedHashMap<>();
         values.put("step", String.valueOf(step + 1));

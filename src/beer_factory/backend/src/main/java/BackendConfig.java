@@ -30,6 +30,8 @@ public final class BackendConfig {
             !env("MACHINE_DISCOVERY", "on").equalsIgnoreCase("off");
     public static final Duration POLL_TIMEOUT = Duration.ofNanos(Math.min(100_000_000L,
             SimulationClock.realNanosForSimulatedSeconds(5, SECONDS_PER_SIM_HOUR)));
+    /** The dashboard's HTTP API (ApiServer). */
+    public static final int API_PORT = Integer.parseInt(env("API_PORT", "8080"));
 
     public static String env(String key, String fallback) {
         String value = System.getenv(key);

@@ -1,6 +1,8 @@
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.OptionalInt;
 import java.util.Set;
 
@@ -31,6 +33,18 @@ public final class InventoryService {
              var statement = connection.prepareStatement("SELECT value FROM Inventory WHERE name = ?")) {
             statement.setString(1, name);
             return readValue(statement).orElseThrow(() -> missingEntry(name));
+        }
+    }
+
+    /** Every resource and its number of batches, by name. */
+    public Map<String, Integer> all() throws SQLException {
+        try (var connection = connections.open();
+             var statement = connection.prepareStatement("SELECT name, value FROM Inventory ORDER BY name");
+             var result = statement.executeQuery()) {
+            Map<String, Integer> values = new LinkedHashMap<>();
+            while (result.next())
+                values.put(result.getString(1), result.getInt(2));
+            return values;
         }
     }
 

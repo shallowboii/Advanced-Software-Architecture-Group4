@@ -89,6 +89,11 @@ public final class StoppedMachines {
         return stopped.contains(machine);
     }
 
+    /** STOPPING or STOPPED, or null if the machine is not stopped. Scheduler thread only. */
+    public String status(MachineId machine) {
+        return stopped.contains(machine) ? view(machine).status() : null;
+    }
+
     public boolean any() {
         return !stopped.isEmpty();
     }
