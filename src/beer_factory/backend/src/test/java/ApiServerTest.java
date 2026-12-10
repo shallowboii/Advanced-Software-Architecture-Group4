@@ -12,9 +12,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.Arrays;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
@@ -165,14 +162,5 @@ public class ApiServerTest {
         receive("IDLE", "", 12, "");
         assertEquals("IDLE", state(MASHING));
         assertEquals(new PlantView.Batches(1, 1, 0, 1), scheduler.view().batches());
-    }
-
-    @Test public void jsonEscapesStrings() {
-        Map<String, Object> value = new LinkedHashMap<>();
-        value.put("a", "say \"hi\"\n\\");
-        value.put("b", Arrays.asList(1, null, true));
-        assertEquals("{\"a\":\"say \\\"hi\\\"\\n\\\\\",\"b\":[1,null,true]}", Json.write(value));
-        assertEquals("{\"error\":\"x\"}", Json.write(new ApiServer.Problem("x")));
-        assertEquals("[]", Json.write(List.of()));
     }
 }

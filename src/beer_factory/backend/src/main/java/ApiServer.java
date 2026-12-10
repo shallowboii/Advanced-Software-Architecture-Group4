@@ -17,6 +17,8 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -35,6 +37,8 @@ public final class ApiServer implements AutoCloseable {
     /** How long a stop/resume waits for the scheduler thread to take it. */
     static final long CONTROL_TIMEOUT_MS = 5_000;
     private static final Pattern CONTROL = Pattern.compile("/api/machines/([^/]+)/(stop|resume)");
+    /** Thread-safe. Keeps null fields ("batch": null) so every machine has the same keys. */
+    private static final Gson JSON = new GsonBuilder().serializeNulls().disableHtmlEscaping().create();
 
     record Answer(int code, Object body) {
     }
@@ -92,7 +96,7 @@ public final class ApiServer implements AutoCloseable {
             answer = problem(500, ex.toString());
         }
         try {
-            byte[] body = Json.write(answer.body()).getBytes(StandardCharsets.UTF_8);
+            byte[] body = JSON.toJson(answer.body()).getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(answer.code(), body.length);
             exchange.getResponseBody().write(body);
