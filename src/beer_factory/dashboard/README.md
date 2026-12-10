@@ -18,10 +18,12 @@ python dashboard/dashboard.py
 It needs no Python packages. It has two sources:
 
 - **The scheduler's HTTP API**, through its own `kubectl port-forward` from local
-  port 18080 to `service/backend-api` (port 8080). This gives what each machine
-  works on, recovery states, batches and inventory, and it carries the operator
-  STOP / resume. The dashboard does not use MQTT.
-- **`kubectl`** for the cluster itself: Pods, scaling, restarts, logs, events.
+  port 18080 to `service/backend-api` (port 8080), read 4 times a second. This
+  gives every machine state change and Kafka message, what each machine works on,
+  recovery states, and (every second) batches and inventory. It carries the
+  operator STOP / resume. The dashboard does not use MQTT.
+- **`kubectl`** every 3 seconds for the cluster itself: Pods, scaling, restarts,
+  logs, events.
 
 The API lives in the scheduler process, so it answers only while a run is
 going. Between runs the table shows `?` for the scheduler's view, and the
@@ -37,14 +39,37 @@ dashboard --HTTP (kubectl port-forward)--> backend-api --> scheduler --Kafka--> 
   scheduler hears the machine's heartbeats (joined), what it works on, and
   recovery states (quarantined, FLUSH sent, stopped by operator).
 - **Scheduler log:** with filters for ERROR, heartbeat, recovery and finished.
-- **Events:** machine state changes the scheduler reports (a machine joining,
-  quarantined, FLUSHed, stopped, resumed) and the answers to operator commands.
-  Routine Starting/Working/Idle changes are in the Scheduler log.
+- **Status changes:** every machine state change the scheduler reports
+  (`IDLE -> STARTING (batch 3)`, `QUARANTINED`, `STOPPED`, ...), each with how
+  long it took to reach the screen, and a running count: changes, how many were
+  shown within 1 s, the slowest and the average.
+- **Communication:** the dashboard's commands to the scheduler (HTTP request,
+  answer, round trip), the scheduler's commands to the machines and their
+  replies (Kafka: START, STOP, FLUSH, RUNNING, IDLE, ERROR, STOP_ACK), and the
+  timing of every emergency stop. "Selected machine only" filters both feeds.
 - **Plant state:** batches, inventory (Postgres), done counts, last START and
   ERROR (Redis), stopped and quarantined machines, last heartbeats.
-- **Selected Pod's log and Kubernetes events.**
+- **Selected Pod's log and Kubernetes events** (last hour, local time).
 
-The window refreshes every 3 seconds.
+The table and the feeds follow the API 4 times a second; the Pod columns and the
+log tabs follow kubectl every 3 seconds.
+
+### How the timings are measured
+
+No clocks are compared: the laptop's and the cluster's may differ.
+
+- **Status change shown after:** the scheduler stamps each change (`at`) and
+  each answer to `/api/events` (`now`). The dashboard adds `now - at` (how old
+  the change was when the scheduler answered) to the time from sending the
+  request until the table and the feed are drawn. The real delay is at most
+  this. Changes made before the dashboard connected are listed but not timed.
+- **Emergency stop, click to safe state:** a machine sends its STOP_ACK after it
+  has stopped, so its Kafka timestamp is when the safe state was reached. The
+  dashboard adds the STOP request's round trip (click to answer, which covers
+  click to arrival) to the time from the request's arrival (`receivedAt` in the
+  answer) to the STOP_ACK. Both of those are cluster times. A stop of all
+  machines counts until the last STOP_ACK. "Shown as Stopped" is measured on the
+  laptop alone: click until the dashboard took the `STOPPED` state.
 
 ## What it can do
 
@@ -55,7 +80,9 @@ The window refreshes every 3 seconds.
 | Load images into minikube | `deploy/scripts/images.sh load-minikube` |
 | + Add / - Remove instance | Scales the selected machine type's StatefulSet. |
 | Restart selected Pod | Deletes the Pod. The scheduler sees it register again, and its batch fails with `RESTARTED`. |
-| Operator STOP / resume | `POST /api/machines/NAME/stop` or `/resume`. The scheduler sends the Kafka STOP and answers at once: `STOPPING`, `ENABLED`, or why it refused. |
+| Operator STOP / resume | `POST /api/machines/NAME/stop` or `/resume`. The scheduler sends the Kafka STOP and answers at once: `STOPPING`, `ENABLED`, or why it refused. A STOP is timed (Communication tab). |
+| EMERGENCY STOP ALL | `POST /api/machines/stop`, no confirmation. Every machine the scheduler knows fails its batch (`E_STOPPED`) and gets a STOP; timed until the last STOP_ACK. |
+| Resume all | `POST /api/machines/resume`: every stopped machine that may resume (STOP_ACK in, heartbeating). The others answer `REFUSED: ...`. |
 | Freeze heartbeats 20 s | Pauses the Pod's container. After 10 s the scheduler quarantines the machine, and it gets a FLUSH once it is back. |
 | SHUT DOWN EVERYTHING | Asks first, then deletes the scheduler Pod and scales every machine to 0. Kafka, RabbitMQ, Redis and Postgres keep running. |
 
@@ -74,7 +101,9 @@ yourself during a run (in Windows PowerShell, type `curl.exe`):
 ```sh
 kubectl -n beer-factory port-forward service/backend-api 8080:8080
 curl localhost:8080/api/machines
+curl localhost:8080/api/events
 curl -X POST localhost:8080/api/machines/BOILING-0/stop
+curl -X POST localhost:8080/api/machines/stop       # all machines
 ```
 
 | Method | Path | Answer |
@@ -82,8 +111,11 @@ curl -X POST localhost:8080/api/machines/BOILING-0/stop
 | GET | `/api/health` | `{"ok":true}` (the Pod's readiness probe) |
 | GET | `/api/status` | scheduler, phase (`STARTING`, `WAITING_FOR_MACHINES`, `RUNNING`), sim hour, batches, inventory, Redis records |
 | GET | `/api/machines` | every machine the scheduler has heard: `name`, `type`, `id`, `state`, `batch`, `heartbeatAgeS`, `lastFailure` |
-| POST | `/api/machines/NAME/stop` | `200 {"machine","status":"STOPPING"}`, `404` unknown machine |
-| POST | `/api/machines/NAME/resume` | `200 {"machine","status":"ENABLED"}`, `409` before the STOP_ACK or while the machine is silent |
+| GET | `/api/events?run=R&after=N` | `{"run","now","events":[{"seq","at","kind","machine","text"}]}`: the events after `N`, or all of them if `R` is not the current run. `kind` is `command` (scheduler to machine on Kafka), `reply` (machine to scheduler) or `state` (the machine's new state, as `/api/machines` shows it). `at` and `now` are epoch ms; for a Kafka message `at` is when it was sent. The last 5000 are kept. |
+| POST | `/api/machines/NAME/stop` | `200 {"machine","status":"STOPPING","receivedAt"}`, `404` unknown machine |
+| POST | `/api/machines/NAME/resume` | `200 {"machine","status":"ENABLED","receivedAt"}`, `409` before the STOP_ACK or while the machine is silent |
+| POST | `/api/machines/stop` | emergency stop of every machine the scheduler has heard: `200 {"machines":[{"machine","status"}],"receivedAt"}` |
+| POST | `/api/machines/resume` | resume every stopped machine; one that may not resume yet has status `REFUSED: why` |
 
 A machine `state` is one of `JOINING`, `IDLE`, `STARTING`, `WORKING`,
 `QUARANTINED`, `FLUSHING`, `STOPPING` or `STOPPED`. `NAME` is the scheduler's

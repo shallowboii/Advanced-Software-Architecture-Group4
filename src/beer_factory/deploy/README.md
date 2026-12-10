@@ -191,20 +191,25 @@ keeps the run from ending.
 
 ```sh
 kubectl -n beer-factory port-forward service/backend-api 8080:8080
-curl -X POST localhost:8080/api/machines/BOILING-0/stop     # {"machine":"BOILING-0","status":"STOPPING"}
-curl -X POST localhost:8080/api/machines/BOILING-0/resume   # {"machine":"BOILING-0","status":"ENABLED"}
+curl -X POST localhost:8080/api/machines/BOILING-0/stop     # {"machine":"BOILING-0","status":"STOPPING","receivedAt":...}
+curl -X POST localhost:8080/api/machines/BOILING-0/resume   # {"machine":"BOILING-0","status":"ENABLED","receivedAt":...}
+curl -X POST localhost:8080/api/machines/stop               # emergency stop of every machine
+curl -X POST localhost:8080/api/machines/resume             # every stopped machine that may resume
 ```
 
 ```text
 stop BOILING-0    -> operator: stop BOILING-0 -> STOPPING; control: BOILING-0 STOP sent
 STOP_ACK          -> control: BOILING-0 STOP_ACK received; stopped
 resume BOILING-0  -> operator: resume BOILING-0 -> ENABLED
+stop all          -> operator: stop all -> 29 machines; a STOP sent to each
 ```
 
 All endpoints are listed in [dashboard/README.md](../dashboard/README.md#the-schedulers-api).
 
 Try both paths from the dashboard (select a Pod, then "Simulate"):
-- **Operator STOP / Operator resume** call the API.
+- **Operator STOP / Operator resume** call the API. **EMERGENCY STOP ALL** and
+  **Resume all** do it for every machine. The Communication tab times each stop
+  from the click to the machine's STOP_ACK (its safe state).
 - **Freeze heartbeats 20 s** pauses the Pod's container inside minikube (`docker
   pause`), so the machine is quarantined after 10 s and gets a FLUSH once it is
   unpaused. It is unpaused after 20 s on purpose: the machine does not reconnect

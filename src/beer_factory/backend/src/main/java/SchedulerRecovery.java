@@ -1,4 +1,5 @@
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -7,6 +8,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Function;
+import java.util.function.LongFunction;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 
@@ -21,7 +23,20 @@ public final class SchedulerRecovery {
         public void interrupt(MachineId machine, String code, String reason);
     }
 
-    private record Request(String action, String type, int id, CompletableFuture<StoppedMachines.View> result) {
+    /** Work an API thread hands to the scheduler thread; result is the API's answer. */
+    private record Request<T>(LongFunction<T> work, CompletableFuture<T> result) {
+        void run(long now) {
+            if (result.isDone())
+                return; // the API stopped waiting for it (ApiServer.await)
+            try {
+                result.complete(work.apply(now));
+            } catch (IllegalArgumentException | IllegalStateException ex) {
+                result.completeExceptionally(ex);
+            } catch (RuntimeException ex) {
+                result.completeExceptionally(ex);
+                throw ex; // Redis recovery-state failures must stop production.
+            }
+        }
     }
 
     /** A machine as the API shows it: a recovery state, or ALIVE for the scheduler to refine. */
@@ -38,7 +53,7 @@ public final class SchedulerRecovery {
     private final Map<String, MachineId> catalog;
     private final String topicPrefix;
     private final InterruptionHandler interrupt;
-    private final ConcurrentLinkedQueue<Request> requests = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<Request<?>> requests = new ConcurrentLinkedQueue<>();
     /** Registered and accepted, but no heartbeat yet: still joining Kafka. */
     private final Set<MachineId> joining = new HashSet<>();
 
@@ -124,7 +139,7 @@ public final class SchedulerRecovery {
     }
 
     public void poll(long nowNanos) {
-        processRequests();
+        processRequests(nowNanos);
         monitor.expire(nowNanos);
         if (consumerReady) {
             monitor.flushRecovered(producer.get(), nowNanos);
@@ -181,9 +196,7 @@ public final class SchedulerRecovery {
     }
 
     public CompletableFuture<StoppedMachines.View> requestControl(String action, String type, int id) {
-        CompletableFuture<StoppedMachines.View> result = new CompletableFuture<>();
-        requests.add(new Request(action, type, id, result));
-        return result;
+        return request(now -> control(action, type, id));
     }
 
     /** The same request by machine name, e.g. ("stop", "BOILING-0"). */
@@ -194,28 +207,53 @@ public final class SchedulerRecovery {
         return requestControl(action, machine.type(), machine.id());
     }
 
-    private void processRequests() {
-        Request request;
-        while ((request = requests.poll()) != null) {
-            if (request.result().isDone())
-                continue; // the API stopped waiting for it (ApiServer.control)
-            try {
-                MachineId machine = findMachine(request.type(), request.id());
-                if (machine == null)
-                    throw new IllegalArgumentException("Unknown machine");
-                var result = switch (request.action()) {
-                    case "stop" -> stops.stop(machine);
-                    case "resume" -> stops.resume(machine, monitor);
-                    default -> throw new IllegalArgumentException("Unknown action");
-                };
-                request.result().complete(result);
-            } catch (IllegalArgumentException | IllegalStateException ex) {
-                request.result().completeExceptionally(ex);
-            } catch (RuntimeException ex) {
-                request.result().completeExceptionally(ex);
-                throw ex; // Redis recovery-state failures must stop production.
+    /**
+     * "stop": an emergency stop of every machine the scheduler knows (health is not null).
+     * "resume": every stopped machine; one that may not resume yet answers "REFUSED: why".
+     */
+    public CompletableFuture<List<StoppedMachines.View>> requestControlAll(String action) {
+        return request(now -> controlAll(action, now));
+    }
+
+    private <T> CompletableFuture<T> request(LongFunction<T> work) {
+        CompletableFuture<T> result = new CompletableFuture<>();
+        requests.add(new Request<>(work, result));
+        return result;
+    }
+
+    private void processRequests(long now) {
+        Request<?> request;
+        while ((request = requests.poll()) != null)
+            request.run(now);
+    }
+
+    private StoppedMachines.View control(String action, String type, int id) {
+        MachineId machine = findMachine(type, id);
+        if (machine == null)
+            throw new IllegalArgumentException("Unknown machine");
+        return switch (action) {
+            case "stop" -> stops.stop(machine);
+            case "resume" -> stops.resume(machine, monitor);
+            default -> throw new IllegalArgumentException("Unknown action");
+        };
+    }
+
+    private List<StoppedMachines.View> controlAll(String action, long now) {
+        if (!action.equals("stop") && !action.equals("resume"))
+            throw new IllegalArgumentException("Unknown action");
+        List<StoppedMachines.View> results = new ArrayList<>();
+        for (MachineId machine : catalog.values()) {
+            if (action.equals("stop") && health(machine, now) != null)
+                results.add(stops.stop(machine));
+            else if (action.equals("resume") && stops.contains(machine)) {
+                try {
+                    results.add(stops.resume(machine, monitor));
+                } catch (IllegalStateException ex) {
+                    results.add(new StoppedMachines.View(machine.type(), machine.id(), "REFUSED: " + ex.getMessage()));
+                }
             }
         }
+        return results;
     }
 
     public List<StoppedMachines.View> stoppedMachines() {

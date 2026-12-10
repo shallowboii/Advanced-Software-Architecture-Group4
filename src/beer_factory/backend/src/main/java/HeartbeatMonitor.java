@@ -1,3 +1,4 @@
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -32,6 +33,8 @@ public final class HeartbeatMonitor {
     }
 
     private final Map<String, Entry> entries = new LinkedHashMap<>();
+    /** The same entries by MachineId: health() runs for every machine on every scheduler pass. */
+    private final Map<MachineId, Entry> byMachine = new HashMap<>();
     private final String topicPrefix;
     private final long timeout;
     private final Consumer<MachineId> onTimeout;
@@ -42,7 +45,11 @@ public final class HeartbeatMonitor {
         this.topicPrefix = topicPrefix;
         this.timeout = timeout;
         this.onTimeout = onTimeout;
-        catalog.forEach((name, machine) -> entries.put(name, new Entry(machine)));
+        catalog.forEach((name, machine) -> {
+            Entry entry = new Entry(machine);
+            entries.put(name, entry);
+            byMachine.put(machine, entry);
+        });
         stale = new RedisMachineSet(RedisMachineSet.STALE, redis, catalog);
     }
 
@@ -86,7 +93,7 @@ public final class HeartbeatMonitor {
 
     /** Null if the machine never sent a heartbeat and has no FLUSH pending. Scheduler thread only. */
     public Health health(MachineId machine, long now) {
-        Entry e = entries.get(machine.name());
+        Entry e = byMachine.get(machine);
         if (e == null || (!e.heard && e.command == null))
             return null;
         Long age = e.heard ? Math.max(0, (now - e.lastSeen) / 1_000_000_000L) : null;

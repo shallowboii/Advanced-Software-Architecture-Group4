@@ -33,11 +33,16 @@ confirmed STOP/FLUSH.
 `API_PORT` (default 8080), so the API lives exactly as long as a run. Operators
 and the dashboard use it instead of MQTT:
 
-- `POST /api/machines/BOILING-0/stop` and `/resume` call `requestControl` above
-  and wait up to 5 s for the scheduler thread's answer.
-- `GET /api/status` and `GET /api/machines` read a `PlantView` snapshot that the
-  scheduler thread rebuilds about once a second, plus Postgres and Redis through
-  their own connections.
+- `POST /api/machines/BOILING-0/stop` and `/resume` call `requestControl` above,
+  `POST /api/machines/stop` and `/resume` (every machine) call
+  `requestControlAll`; both wait up to 5 s for the scheduler thread's answer.
+- `GET /api/status` and `GET /api/machines` read a `PlantView` snapshot, plus
+  Postgres and Redis through their own connections. The scheduler thread checks
+  every machine's state on each pass of its loop and rebuilds the snapshot at
+  once when one changed (otherwise once a second, for the heartbeat ages).
+- `GET /api/events` reads the `EventLog`: each such state change, and every
+  message on the machine topics in both directions (the scheduler reads its own
+  commands back), stamped with the time it was sent.
 
 HTTP threads never touch scheduler state. The endpoints are listed in
 [dashboard/README.md](../dashboard/README.md#the-schedulers-api).

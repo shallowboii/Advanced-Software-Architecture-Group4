@@ -1,8 +1,9 @@
 import java.util.List;
 
 /**
- * What the API shows of a run. The scheduler thread builds a new one about once a second
- * (Scheduler.publishView); HTTP threads only read it, so they never touch scheduler state.
+ * What the API shows of a run. The scheduler thread builds a new one at once when a machine's
+ * state changes, else once a second (Scheduler.refreshView); HTTP threads only read it, so
+ * they never touch scheduler state.
  */
 public record PlantView(String scheduler, String phase, int simHour, Batches batches, List<Machine> machines) {
     public record Batches(int total, int started, int finished, int failed) {

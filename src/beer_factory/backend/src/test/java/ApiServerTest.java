@@ -6,12 +6,18 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
@@ -39,7 +45,7 @@ public class ApiServerTest {
         scheduler.discovery = false;
         SchedulerRecoveryTest.prepareConsumer(scheduler.recovery);
         scheduler.publishView(System.nanoTime());
-        api = ApiServer.start(0, scheduler::view, scheduler.recovery,
+        api = ApiServer.start(0, scheduler::view, scheduler.recovery, scheduler.events,
                 () -> Map.of("inventory", Map.of("wort", 1)));
     }
 
@@ -91,7 +97,8 @@ public class ApiServerTest {
 
         var stop = post("/api/machines/" + MASHING + "/stop");
         assertEquals(200, stop.statusCode());
-        assertEquals("{\"machine\":\"MASHING-0\",\"status\":\"STOPPING\"}", stop.body());
+        assertTrue(stop.body().startsWith("{\"machine\":\"MASHING-0\",\"status\":\"STOPPING\",\"receivedAt\":"),
+                stop.body());
         assertEquals("application/json", stop.headers().firstValue("Content-Type").orElse(""));
         assertEquals(1, producer.history().size());
         Wire.Msg command = Wire.decode(producer.history().get(0).value());
@@ -109,7 +116,7 @@ public class ApiServerTest {
         heartbeat(MASHING, System.nanoTime(), false);
         var resume = post("/api/machines/" + MASHING + "/resume");
         assertEquals(200, resume.statusCode());
-        assertEquals("{\"machine\":\"MASHING-0\",\"status\":\"ENABLED\"}", resume.body());
+        assertTrue(resume.body().startsWith("{\"machine\":\"MASHING-0\",\"status\":\"ENABLED\","), resume.body());
         assertEquals("IDLE", state(MASHING));
         assertTrue(scheduler.recovery.available("mashing", ID));
     }
@@ -162,5 +169,73 @@ public class ApiServerTest {
         receive("IDLE", "", 12, "");
         assertEquals("IDLE", state(MASHING));
         assertEquals(new PlantView.Batches(1, 1, 0, 1), scheduler.view().batches());
+    }
+
+    @Test public void eventsListKafkaMessagesAndStateChanges() throws Exception {
+        heartbeat(MASHING, System.nanoTime(), true);
+        heartbeat(MASHING, System.nanoTime(), false);
+        post("/api/machines/" + MASHING + "/stop");
+        var sent = producer.history().get(0);
+        // The scheduler reads its own STOP back from the topic, then the machine's STOP_ACK.
+        scheduler.consume(new ConsumerRecord<>(sent.topic(), 0, 10, String.valueOf(ID), sent.value()));
+        receive("STOP_ACK", "", 11, Wire.decode(sent.value()).messageId());
+        scheduler.pollHeartbeats();
+
+        JsonObject page = JsonParser.parseString(get("/api/events").body()).getAsJsonObject();
+        List<String> lines = new ArrayList<>();
+        long last = 0;
+        for (JsonElement element : page.getAsJsonArray("events")) {
+            JsonObject event = element.getAsJsonObject();
+            lines.add(event.get("kind").getAsString() + " " + event.get("machine").getAsString() + " "
+                    + event.get("text").getAsString());
+            assertTrue(event.get("at").getAsLong() <= page.get("now").getAsLong());
+            last = event.get("seq").getAsLong();
+        }
+        assertEquals(List.of("state MASHING-0 JOINING", "state MASHING-0 IDLE", "state MASHING-0 STOPPING",
+                "command MASHING-0 STOP", "reply MASHING-0 STOP_ACK", "state MASHING-0 STOPPED"), lines);
+
+        long run = page.get("run").getAsLong();
+        assertEquals(0, events("/api/events?run=" + run + "&after=" + last).size(), "Nothing new");
+        assertEquals(1, events("/api/events?run=" + run + "&after=" + (last - 1)).size());
+        assertEquals(6, events("/api/events?run=1&after=" + last).size(), "Another run: everything");
+    }
+
+    private com.google.gson.JsonArray events(String path) throws Exception {
+        return JsonParser.parseString(get(path).body()).getAsJsonObject().getAsJsonArray("events");
+    }
+
+    @Test public void stopAllStopsEveryKnownMachineAndResumeAllWaitsForTheirAcks() throws Exception {
+        String boiling = new MachineId("boiling", ID).name();
+        heartbeat(MASHING, System.nanoTime(), false);
+        heartbeat(boiling, System.nanoTime(), false);
+
+        var stop = post("/api/machines/stop");
+        assertEquals(200, stop.statusCode());
+        JsonObject answer = JsonParser.parseString(stop.body()).getAsJsonObject();
+        assertEquals(2, answer.getAsJsonArray("machines").size(), "Only machines it knows: " + stop.body());
+        assertTrue(answer.get("receivedAt").getAsLong() > 0);
+        assertEquals(List.of("STOP", "STOP"),
+                producer.history().stream().map(record -> Wire.decode(record.value()).type()).toList());
+        assertEquals("STOPPING", state(MASHING));
+        assertEquals("STOPPING", state(boiling));
+
+        var early = post("/api/machines/resume");
+        assertEquals(200, early.statusCode());
+        assertTrue(early.body().contains("REFUSED: Wait for STOP_ACK"), early.body());
+
+        for (var sent : producer.history()) { // every machine acknowledges its STOP
+            Wire.Msg command = Wire.decode(sent.value());
+            byte[] ack = Wire.encodeStatus("STOP_ACK", command.machineType(), ID, "", "", "", command.messageId());
+            scheduler.consume(new ConsumerRecord<>(sent.topic(), 0, 11, String.valueOf(ID), ack));
+        }
+        assertEquals("STOPPED", state(MASHING));
+        assertEquals("STOPPED", state(boiling));
+        heartbeat(MASHING, System.nanoTime(), false);
+        heartbeat(boiling, System.nanoTime(), false);
+        var resume = post("/api/machines/resume");
+        assertEquals(2, resume.body().split("ENABLED", -1).length - 1, resume.body());
+        assertEquals("IDLE", state(MASHING));
+        assertEquals("IDLE", state(boiling));
+        assertEquals(405, get("/api/machines/stop").statusCode());
     }
 }

@@ -3,7 +3,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.IntFunction;
 import java.util.regex.Pattern;
 
@@ -56,9 +58,13 @@ public abstract class Scheduler {
     protected boolean discovery = BackendConfig.MACHINE_DISCOVERY;
     /** STARTING, WAITING_FOR_MACHINES or RUNNING. */
     private String phase = "STARTING";
-    /** What the API shows. Only the scheduler thread replaces it (publishView). */
+    /** What the API shows. Only the scheduler thread replaces it (refreshView). */
     private volatile PlantView view;
     private long viewPublishedAt;
+    /** Each machine's state as last published, e.g. "WORKING (batch 3)", by machine name. */
+    private final Map<String, String> states = new HashMap<>();
+    /** Kafka messages and state changes for GET /api/events. */
+    public final EventLog events = new EventLog();
 
     protected Scheduler(int count) {
         if (count < 1 || count > MAX_BATCHES)
@@ -85,10 +91,19 @@ public abstract class Scheduler {
         return view;
     }
 
-    /** Rebuilds what the API shows. Runs on the scheduler thread, which owns all of this state. */
+    /** Rebuilds what the API shows now. */
     void publishView(long now) {
-        viewPublishedAt = now;
+        refreshView(now, true);
+    }
+
+    /**
+     * Called on every pass. Rebuilds what the API shows at once when a machine's state
+     * changed, and logs each change for /api/events; otherwise once a second, for the
+     * heartbeat ages. Runs on the scheduler thread, which owns all of this state.
+     */
+    private void refreshView(long now, boolean force) {
         List<PlantView.Machine> machines = new ArrayList<>();
+        List<PlantView.Machine> changed = new ArrayList<>();
         for (int step = 0; step < NUM_STEPS; step++)
             for (int machine = 0; machine < MAX_MACHINES; machine++) {
                 MachineId id = new MachineId(PLANT[step].name(), machine + BackendConfig.ID_BASE);
@@ -99,9 +114,16 @@ public abstract class Scheduler {
                 String state = health.state();
                 if (SchedulerRecovery.ALIVE.equals(state))
                     state = batch < 0 ? "IDLE" : st[batch][step] == StepState.SENT ? "STARTING" : "WORKING";
-                machines.add(new PlantView.Machine(id.name(), id.type(), id.id(), state,
-                        batch < 0 ? null : batches[batch].id, health.heartbeatAgeS(), lastFailure[step][machine]));
+                PlantView.Machine shown = new PlantView.Machine(id.name(), id.type(), id.id(), state,
+                        batch < 0 ? null : batches[batch].id, health.heartbeatAgeS(), lastFailure[step][machine]);
+                machines.add(shown);
+                String text = describe(shown);
+                if (!text.equals(states.put(shown.name(), text)))
+                    changed.add(shown);
             }
+        if (!force && changed.isEmpty() && now - viewPublishedAt < VIEW_INTERVAL_NS)
+            return;
+        viewPublishedAt = now;
         int finished = 0;
         int failures = 0;
         for (int batch = 0; batch < n; batch++) {
@@ -112,6 +134,18 @@ public abstract class Scheduler {
         }
         view = new PlantView(getClass().getSimpleName(), phase, simHour(),
                 new PlantView.Batches(n, started, finished, failures), List.copyOf(machines));
+        // Logged after publishing, so /api/machines already shows every change /api/events lists.
+        long at = System.currentTimeMillis();
+        for (PlantView.Machine machine : changed)
+            events.add(at, "state", machine.name(), states.get(machine.name()));
+    }
+
+    /** "WORKING (batch 3)", "IDLE (batch 2 failed: E_STOPPED)", "QUARANTINED". */
+    static String describe(PlantView.Machine machine) {
+        if (machine.batch() != null)
+            return machine.state() + " (batch " + machine.batch() + ")";
+        return machine.lastFailure() == null ? machine.state()
+                : machine.state() + " (" + machine.lastFailure() + ")";
     }
 
     private void setPhase(String next) {
@@ -284,15 +318,27 @@ public abstract class Scheduler {
 
     protected void pollHeartbeats() {
         heartbeats.poll(recovery, store);
-        long now = System.nanoTime();
-        if (now - viewPublishedAt >= VIEW_INTERVAL_NS)
-            publishView(now);
+        refreshView(System.nanoTime(), false);
     }
 
     protected void consume(ConsumerRecord<String, byte[]> record) {
         Wire.Msg message = Wire.decode(record.value());
+        logMessage(record, message);
         if (!recovery.consumeStatus(record, message))
             onStatus(message);
+    }
+
+    /** Every message on the machine topics goes to the event log, the scheduler's own
+     *  commands too: it reads its topics back. at is when the message was sent. */
+    private void logMessage(ConsumerRecord<String, byte[]> record, Wire.Msg message) {
+        if (message == null)
+            return;
+        String type = message.type();
+        boolean command = type.equals("START") || type.equals("STOP") || type.equals("FLUSH");
+        String text = type + (message.batchId().isEmpty() ? "" : " " + message.batchId())
+                + ("ERROR".equals(type) ? ": " + message.errorCode() : "");
+        events.add(record.timestamp() > 0 ? record.timestamp() : System.currentTimeMillis(),
+                command ? "command" : "reply", new MachineId(message.machineType(), message.machineId()).name(), text);
     }
 
     protected void pollKafka(Consumer<String, byte[]> consumer) {
@@ -353,7 +399,7 @@ public abstract class Scheduler {
 
     /** The API comes up first, so the dashboard also sees the run while it connects (phase STARTING). */
     public int run() {
-        try (var api = ApiServer.start(BackendConfig.API_PORT, this::view, recovery,
+        try (var api = ApiServer.start(BackendConfig.API_PORT, this::view, recovery, events,
                 () -> ApiServer.readStores(inventory))) {
             return produce();
         }
@@ -386,6 +432,7 @@ public abstract class Scheduler {
                 while (!allDone()) {
                     pollHeartbeats();
                     schedule();
+                    refreshView(System.nanoTime(), false); // a START shows at once
                     pollKafka(consumer);
                     pollHeartbeats();
                 }
