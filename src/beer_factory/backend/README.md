@@ -13,6 +13,12 @@ heartbeats, Redis reporting and batch status handling are shared. `Plant` define
 the process for schedulers and mocks.
 See [machine recovery](../deploy/README.md#machine-failure-and-recovery).
 
+Between two steps, a batch waits in a Postgres `Inventory` buffer that holds one
+(`Plant.Step.outputCapacity`): a step starts only when its output buffer has room.
+A step takes its input on `RUNNING`; a batch that fails before that (a STOP right after
+its START) has its input thrown away, or the buffer would stay full and stop the plant.
+Each run starts with empty buffers; `finished_beer` keeps counting across runs.
+
 ## Machine control
 
 ```java

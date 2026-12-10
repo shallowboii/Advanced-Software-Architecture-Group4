@@ -5,10 +5,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
+import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -126,6 +129,48 @@ public class SchedulerBehaviorTest {
         assertEquals(15, producer.history().size());
         assertFalse(producer.history().stream().map(record -> Wire.decode(record.value()))
                 .anyMatch(message -> message.batchId().equals("batch1") && message.machineType().equals("whirlpooling")));
+    }
+
+    /** The Postgres inventory in memory, for the buffer rules (Plant.Step.outputCapacity). */
+    private static final class MapInventory extends InventoryService {
+        final Map<String, Integer> stock = new TreeMap<>(Map.of("wort", 0, "sweet_wort", 0, "hot_wort", 0,
+                "clarified_wort", 0, "unfiltered_beer", 0, "finished_beer", 0));
+
+        MapInventory() {
+            super(() -> { throw new SQLException("in memory"); });
+        }
+
+        @Override public int getValue(String name) { return stock.get(name); }
+        @Override public int increment(String name, int amount) { return stock.merge(name, amount, Integer::sum); }
+        @Override public OptionalInt decrement(String name, int amount) {
+            if (stock.get(name) < amount) return OptionalInt.empty();
+            return OptionalInt.of(stock.merge(name, -amount, Integer::sum));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    public void batchFailingBeforeRunningDoesNotBlockTheBufferItWaitedOn(boolean star) {
+        // An operator STOP between START and RUNNING: whirlpooling had not taken the hot wort yet.
+        setup(star, 2);
+        MapInventory inventory = new MapInventory();
+        scheduler.inventory = inventory;
+        for (int iteration = 0; iteration < 30; iteration++) {
+            var commands = schedule();
+            if (commands.isEmpty()) break;
+            for (var command : commands) {
+                if (command.batchId().equals("batch1") && command.machineType().equals("whirlpooling")) {
+                    status(command, "ERROR", command.batchId());
+                    continue;
+                }
+                status(command, "RUNNING", command.batchId());
+                status(command, "IDLE", command.batchId());
+            }
+        }
+        assertTrue(scheduler.allDone(), "batch2 got through boiling");
+        assertArrayEquals(new boolean[]{true, false}, scheduler.failed);
+        assertEquals(Map.of("wort", 0, "sweet_wort", 0, "hot_wort", 0, "clarified_wort", 0,
+                "unfiltered_beer", 0, "finished_beer", 1), inventory.stock);
     }
 
     @ParameterizedTest

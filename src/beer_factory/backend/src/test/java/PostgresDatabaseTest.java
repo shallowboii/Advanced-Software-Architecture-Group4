@@ -55,6 +55,9 @@ public class PostgresDatabaseTest {
                 PostgresDatabase.applySetup(connection);
                 assertEquals(Map.of("wort", 0, "sweet_wort", 0, "hot_wort", 7,
                         "clarified_wort", 0, "unfiltered_beer", 0, "finished_beer", 2), inventory(connection));
+                service.emptyBuffers(); // what a new run does
+                assertEquals(Map.of("wort", 0, "sweet_wort", 0, "hot_wort", 0,
+                        "clarified_wort", 0, "unfiltered_beer", 0, "finished_beer", 2), inventory(connection));
 
                 assertEquals("23505", assertThrows(SQLException.class,
                         () -> statement.executeUpdate("INSERT INTO Inventory VALUES ('wort', 0)")).getSQLState());

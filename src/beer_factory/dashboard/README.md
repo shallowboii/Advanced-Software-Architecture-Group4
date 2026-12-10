@@ -26,8 +26,9 @@ It needs no Python packages. It has two sources:
   logs, events.
 
 The API lives in the scheduler process, so it answers only while a run is
-going. Between runs the table shows `?` for the scheduler's view, and the
-kubectl buttons keep working.
+going. Between runs the table shows `?` for the scheduler's view with the
+reason (run over, no scheduler Pod, or a scheduler image older than the
+dashboard), and the kubectl buttons keep working.
 
 ```text
 dashboard --HTTP (kubectl port-forward)--> backend-api --> scheduler --Kafka--> machines
@@ -122,3 +123,19 @@ A machine `state` is one of `JOINING`, `IDLE`, `STARTING`, `WORKING`,
 machine name, for example `BOILING-0` or `FERMENTATION_MATURATION-3`. A POST
 answers `503` if the scheduler does not take it within 5 s (for example while
 it is still connecting to Postgres); the command is then dropped.
+
+## Code
+
+| File | What it holds |
+|---|---|
+| `dashboard.py` | the window: layout, buttons, the two pollers and the 50 ms loop that draws what they read |
+| `api.py` | the scheduler's API: the port-forward, requests, one poll pass, commands, machine state texts |
+| `cluster.py` | kubectl: the cluster snapshot (Pods, StatefulSets, logs, events) and the cluster buttons |
+| `timing.py` | status-change delays and emergency-stop times; no Tk |
+| `widgets.py` | text boxes that keep the reader's place, and the Status changes / Communication feeds |
+
+Tests for `timing.py` (standard library only):
+
+```sh
+python -m unittest discover -s dashboard
+```

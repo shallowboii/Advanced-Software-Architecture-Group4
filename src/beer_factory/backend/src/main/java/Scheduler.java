@@ -295,6 +295,8 @@ public abstract class Scheduler {
                 stepDone(batch, step, machine);
             }
             case "ERROR" -> {
+                if (st[batch][step] == StepState.SENT)
+                    consumeInput(step); // held for this START: thrown away with the batch, or it fills the buffer for good
                 st[batch][step] = StepState.FAILED;
                 failed[batch] = true;
                 current[step][machine] = -1;
@@ -408,6 +410,11 @@ public abstract class Scheduler {
     private int produce() {
         PostgresDatabase.initialize();
         inventory = new InventoryService();
+        try {
+            inventory.emptyBuffers(); // batch numbers start again at 1: a batch left between two steps never moves on
+        } catch (SQLException ex) {
+            throw new IllegalStateException("Inventory buffers could not be emptied (SQLSTATE " + ex.getSQLState() + ")", ex);
+        }
         try (Jedis connection = BackendConfig.redis()) {
             redis = connection;
             redis.ping();

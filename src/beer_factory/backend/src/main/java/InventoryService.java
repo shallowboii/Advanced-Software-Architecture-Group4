@@ -6,8 +6,8 @@ import java.util.Map;
 import java.util.OptionalInt;
 import java.util.Set;
 
-/** Reads and adjusts the batch counts seeded by db/setup.sql. */
-public final class InventoryService {
+/** Reads and adjusts the batch counts seeded by db/setup.sql. Not final: tests keep stock in memory. */
+public class InventoryService {
     private static final Set<String> RESOURCES = Set.of(
             "wort", "sweet_wort", "hot_wort", "clarified_wort", "unfiltered_beer", "finished_beer");
 
@@ -61,6 +61,15 @@ public final class InventoryService {
     public OptionalInt decrement(String name, int amount) throws SQLException {
         requirePositive(amount);
         return adjust(name, -amount, amount);
+    }
+
+    /** Empties the buffers between the steps for a new run; finished_beer keeps counting. */
+    public void emptyBuffers() throws SQLException {
+        try (var connection = connections.open();
+             var statement = connection.prepareStatement(
+                     "UPDATE Inventory SET value = 0 WHERE name <> 'finished_beer'")) {
+            statement.executeUpdate();
+        }
     }
 
     private OptionalInt adjust(String name, int change, int minimumStock) throws SQLException {
