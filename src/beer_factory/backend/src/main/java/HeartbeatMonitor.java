@@ -48,7 +48,7 @@ public final class HeartbeatMonitor {
 
     public static int parseMissedLimit(String value) {
         if (value == null || value.isEmpty())
-            return 6;
+            return 2;
         try {
             int count = Integer.parseInt(value);
             if (count > 0 && value.matches("[0-9]+") && count <= Long.MAX_VALUE / INTERVAL_NS)

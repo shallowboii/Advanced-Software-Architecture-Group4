@@ -104,7 +104,7 @@ Machines do not use Kafka until a scheduler accepts them:
    can reach it (`Joined ...; ready for work`), it stops registering and sends
    heartbeats on `heartbeat` instead. A machine that heartbeats has joined: the
    scheduler logs `heartbeat: first one from BOILING-1` and may send it work.
-4. After 30 seconds without heartbeats the machine is quarantined: its batch
+4. After 10 seconds (2 missed heartbeats) the machine is quarantined: its batch
    fails and it gets work again only after a FLUSH (see "Machine failure and
    recovery"). A machine that registers again restarted; a batch it still had
    fails with `RESTARTED` instead of waiting forever.
@@ -123,7 +123,7 @@ To add a machine of any type, scale its StatefulSet, e.g. a second boiler
 kubectl -n beer-factory scale statefulset/boiling --replicas=2
 ```
 
-Scaling back down stops the highest ordinal; after 30 seconds of silence the
+Scaling back down stops the highest ordinal; after 10 seconds of silence the
 scheduler quarantines it (`brewery:stale_machines`), and the run still ends.
 Each type supports up to 64 machines. Trade-offs and
 known bugs: [machine discovery](../../docs/machine-discovery.md).
@@ -165,7 +165,7 @@ In `deploy/config/simulation.env`, injected through `machine-config`:
 
 ```dotenv
 # Timeout = missed heartbeats * 5 real seconds, independent of simulation speed.
-HEARTBEAT_MISSED_LIMIT=6
+HEARTBEAT_MISSED_LIMIT=2
 ```
 
 Apply changes while idle using the backend Pod recreation steps above.
@@ -205,9 +205,9 @@ All endpoints are listed in [dashboard/README.md](../dashboard/README.md#the-sch
 
 Try both paths from the dashboard (select a Pod, then "Simulate"):
 - **Operator STOP / Operator resume** call the API.
-- **Freeze heartbeats 40 s** pauses the Pod's container inside minikube (`docker
-  pause`), so the machine is quarantined after 30 s and gets a FLUSH once it is
-  unpaused. It is unpaused after 40 s on purpose: the machine does not reconnect
+- **Freeze heartbeats 20 s** pauses the Pod's container inside minikube (`docker
+  pause`), so the machine is quarantined after 10 s and gets a FLUSH once it is
+  unpaused. It is unpaused after 20 s on purpose: the machine does not reconnect
   to MQTT after 90 s of silence, and Kafka drops its consumer after 45 s.
 
 ## Access services

@@ -22,7 +22,7 @@ machine                          RabbitMQ (MQTT)          scheduler
    | "BOILING-1" on heartbeat (every 5 s) ---------------> | joined: may get work
    | <-------------------------------- START (Kafka) ----- |
    |                                                       |
-   | heartbeats stop for 30 s                              | quarantined: batch fails,
+   | heartbeats stop for 10 s                              | quarantined: batch fails,
    |                                                       | FLUSH when it is back
 ```
 
@@ -48,7 +48,7 @@ of joined machines: it uses a machine while its heartbeats arrive.
 
 **MQTT is on the control path.** A machine that cannot reach RabbitMQ is never
 accepted, never joins Kafka, and exits after 10 minutes. A running machine
-whose heartbeats stop is quarantined after 30 seconds: its batch fails and it
+whose heartbeats stop is quarantined after 10 seconds: its batch fails and it
 gets work again only after a FLUSH. A RabbitMQ outage therefore stops the whole
 factory, not just monitoring.
 
@@ -116,7 +116,7 @@ Limits that follow:
   service name are fixed. Changing them, or switching from the old
   Deployments, means deleting and recreating it.
 - **Scaling down fails work.** A machine removed during a batch is quarantined
-  after 30 seconds and its batch fails.
+  after 10 seconds and its batch fails.
 - **Leftovers.** A removed machine's consumer group (`boiling-1`) stays in Kafka
   until it expires, and its quarantine marker stays in Redis
   (`SREM brewery:stale_machines BOILING-1` removes it). Both are harmless.
@@ -132,7 +132,7 @@ Limits that follow:
    machine only acts on commands sent after it joined.
 2. **No MQTT reconnect, anywhere.** If the scheduler loses its MQTT connection
    it only logs `connection lost, heartbeats disabled`; a machine stops sending
-   after its first MQTT error. After 30 seconds every affected machine is
+   after its first MQTT error. After 10 seconds every affected machine is
    quarantined and its batch fails, and new machines can no longer register.
    Only restarting the Pods recovers.
 3. **A missing planned machine stops the run from starting.** Both schedulers

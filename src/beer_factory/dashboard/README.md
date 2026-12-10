@@ -56,12 +56,13 @@ The window refreshes every 3 seconds.
 | + Add / - Remove instance | Scales the selected machine type's StatefulSet. |
 | Restart selected Pod | Deletes the Pod. The scheduler sees it register again, and its batch fails with `RESTARTED`. |
 | Operator STOP / resume | `POST /api/machines/NAME/stop` or `/resume`. The scheduler sends the Kafka STOP and answers at once: `STOPPING`, `ENABLED`, or why it refused. |
-| Freeze heartbeats 40 s | Pauses the Pod's container. After 30 s the scheduler quarantines the machine, and it gets a FLUSH once it is back. |
+| Freeze heartbeats 20 s | Pauses the Pod's container. After 10 s the scheduler quarantines the machine, and it gets a FLUSH once it is back. |
 | SHUT DOWN EVERYTHING | Asks first, then deletes the scheduler Pod and scales every machine to 0. Kafka, RabbitMQ, Redis and Postgres keep running. |
 
-The freeze lasts 40 s on purpose. After 45 s Kafka drops the machine's
-consumer, and after 90 s RabbitMQ drops its MQTT connection, which the machine
-does not reopen. See [deploy/README.md](../deploy/README.md) for how recovery
+The freeze lasts 20 s on purpose. It must outlast the quarantine limit
+(`HEARTBEAT_MISSED_LIMIT=2` heartbeats of 5 s = 10 s), and end before Kafka drops
+the machine's consumer (45 s) and RabbitMQ drops its MQTT connection (90 s),
+which the machine does not reopen. See [deploy/README.md](../deploy/README.md) for how recovery
 works.
 
 ## The scheduler's API

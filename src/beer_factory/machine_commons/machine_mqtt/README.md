@@ -4,7 +4,7 @@ All six C controller types publish on the common `heartbeat` topic, matching the
 Java schedulers' subscription. `HEARTBEAT_TOPIC` in `heartbeat.h` supplies the
 controller topic. The first update publishes immediately, then every **5 real
 seconds**. Scheduler timeout: `HEARTBEAT_MISSED_LIMIT * 5` real seconds
-(default: 30). See [machine recovery](../../deploy/README.md#machine-failure-and-recovery).
+(default: 10). See [machine recovery](../../deploy/README.md#machine-failure-and-recovery).
 
 Heartbeats run on real time at every `SECONDS_PER_SIM_HOUR` setting. A heartbeat
 says the process is alive, which does not depend on how fast the simulated

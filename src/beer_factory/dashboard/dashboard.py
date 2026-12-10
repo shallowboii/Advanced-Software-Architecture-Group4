@@ -20,7 +20,7 @@ Machine table, one row per Pod:
 - Heartbeat:  when the scheduler last heard it
 
 Simulate (on the selected Pod): operator STOP / resume through the API, and
-"Freeze heartbeats", which pauses the container for 40 s so the scheduler
+"Freeze heartbeats", which pauses the container for 20 s so the scheduler
 quarantines it and FLUSHes it when it is back.
 
 Tabs on the right: scheduler log (with filter; "recovery" shows quarantine,
@@ -29,6 +29,7 @@ answers), plant state (inventory, batches, Redis records), the selected
 machine's log, Kubernetes events.
 """
 import concurrent.futures
+import datetime
 import http.client
 import json
 import os
@@ -51,8 +52,8 @@ PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # src
 DEPLOY_DIR = os.path.join(PROJECT_DIR, "deploy")
 API_PORT = 8080          # service/backend-api, the scheduler's HTTP API
 API_LOCAL_PORT = 18080   # our own port-forward to it
-SILENT_S = 30            # the scheduler's silence limit
-FREEZE_S = 40            # > SILENT_S (quarantine), < Kafka's 45 s session and MQTT's 90 s keep-alive
+SILENT_S = 10            # the scheduler's silence limit: HEARTBEAT_MISSED_LIMIT=2 x 5 s
+FREEZE_S = 20            # > SILENT_S (quarantine), < Kafka's 45 s session and MQTT's 90 s keep-alive
 MINIKUBE_PROFILE = os.environ.get("MINIKUBE_PROFILE", "beer-factory")
 POLL_S = 3
 LOG_LINES = 500          # lines shown in each log tab
@@ -186,6 +187,33 @@ def split_timestamps(log):
     return result
 
 
+def local_clock(utc_stamp):
+    """UTC "2026-12-10T10:59:26..." as kubectl prints it -> local "11:59:26"."""
+    try:
+        moment = datetime.datetime.strptime(utc_stamp[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return "--:--:--"
+    return moment.replace(tzinfo=datetime.timezone.utc).astimezone().strftime("%H:%M:%S")
+
+
+def format_events(raw):
+    """kubectl get events -o json -> one line per event, oldest first, in local time:
+    "12:03:05  Warning  pod/boiling-0  BackOff: Back-off restarting ... (x4)".
+    No relative "LAST SEEN" column, so the text only changes when an event comes."""
+    def when(event):  # some components set only eventTime
+        return (event.get("lastTimestamp") or event.get("eventTime")
+                or event["metadata"].get("creationTimestamp") or "")[:19]
+    lines = []
+    for event in sorted(json.loads(raw or '{"items": []}')["items"], key=when):
+        target = event.get("involvedObject") or {}
+        count = event.get("count") or 1
+        lines.append(f"{local_clock(when(event))}  {event.get('type', ''):<7}  "
+                     f"{target.get('kind', '').lower()}/{target.get('name', '')}  "
+                     f"{event.get('reason', '')}: {(event.get('message') or '').strip()}"
+                     + (f" (x{count})" if count > 1 else ""))
+    return "\n".join(lines[-LOG_LINES:]) or "(no events in the last hour)"
+
+
 def pod_status(pod):
     if pod["metadata"].get("deletionTimestamp"):
         return "Stopping"
@@ -221,7 +249,7 @@ def take_snapshot(api, selected_pod, tab):
     if tab == "Machine log" and selected_pod:
         jobs["pod_log"] = lambda: kubectl_out("logs", f"pod/{selected_pod}", "--tail=300")
     if tab == "Kubernetes events":
-        jobs["events"] = lambda: kubectl_out("get", "events", "--sort-by=.lastTimestamp")
+        jobs["events"] = lambda: format_events(kubectl_out("get", "events", "-o", "json"))
     with concurrent.futures.ThreadPoolExecutor(len(jobs)) as pool:
         futures = {name: pool.submit(job) for name, job in jobs.items()}
         snap = {name: f.result() for name, f in futures.items()}
@@ -416,12 +444,13 @@ class Dashboard:
 
         events = ttk.Frame(right)
         right.add(events, text="Kubernetes events")
-        self.events_text = self.text_box(events)
+        ttk.Label(events, text="Last hour, oldest first, local time; Warning in red.").pack(anchor="w")
+        self.events_text = self.text_box(events, wrap="word")  # long messages wrap
 
-    def text_box(self, parent):
+    def text_box(self, parent, wrap="none"):
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
-        text = tk.Text(frame, wrap="none", font=("Consolas", 9), bg="#111", fg="#ddd",
+        text = tk.Text(frame, wrap=wrap, font=("Consolas", 9), bg="#111", fg="#ddd",
                        insertbackground="#ddd")
         scroll = ttk.Scrollbar(frame, command=text.yview)
         text.configure(yscrollcommand=scroll.set, state="disabled")
@@ -433,22 +462,32 @@ class Dashboard:
     # -- text helpers --
     @staticmethod
     def set_text(widget, content):
+        """Replace the text but keep the reader's place: at the end it follows new
+        lines; scrolled up, the same lines stay in view. It never scrolls sideways."""
         if widget.get("1.0", "end-1c") == content:
             return
-        at_bottom = widget.yview()[1] >= 0.999
+        following = widget.yview()[1] >= 0.999
+        top = int(widget.index("@0,0").split(".")[0])
+        anchor = widget.get(f"{top}.0", f"{top}.end")  # the line the reader sees on top
+        left = widget.xview()[0]
         widget.configure(state="normal")
         widget.delete("1.0", "end")
         widget.insert("1.0", content)
-        for i, line in enumerate(content.splitlines(), start=1):
-            if "ERROR" in line or "silent" in line or "failed" in line.lower():
+        lines = content.splitlines()
+        for i, line in enumerate(lines, start=1):
+            if "ERROR" in line or "Warning" in line or "silent" in line or "failed" in line.lower():
                 widget.tag_add("error", f"{i}.0", f"{i}.end")
         widget.configure(state="disabled")
-        if at_bottom:
-            widget.see("end")
+        if following:
+            widget.yview_moveto(1.0)
+        else:  # the same line on top, nearest to where it was (old log lines drop out)
+            same = [i for i, line in enumerate(lines, start=1) if anchor and line == anchor]
+            widget.yview(f"{min(same, key=lambda i: abs(i - top)) if same else top}.0")
+        widget.xview_moveto(left)
 
     @staticmethod
     def append_text(widget, line):
-        at_bottom = widget.yview()[1] >= 0.999
+        following = widget.yview()[1] >= 0.999
         widget.configure(state="normal")
         bad = any(word in line.lower() for word in
                   ("quarantined", "flush", "stopped", "restarted", "failed", "refused", "not reachable"))
@@ -456,17 +495,18 @@ class Dashboard:
         if int(widget.index("end-1c").split(".")[0]) > 3000:
             widget.delete("1.0", "1000.0")
         widget.configure(state="disabled")
-        if at_bottom:
-            widget.see("end")
+        if following:
+            widget.yview_moveto(1.0)
 
     def show_scheduler_log(self):
         words = self.filter.get().strip()
-        # Show the real (UTC) time next to the simulated hour.
-        lines = [f"{stamp[11:19]}  {line}" for stamp, line in self.scheduler_log]
+        lines = self.scheduler_log
         if words:  # "a|b" shows lines containing a or b
             options = [w for w in words.lower().split("|") if w]
-            lines = [l for l in lines if any(w in l.lower() for w in options)]
-        self.set_text(self.sched_text, "\n".join(lines[-LOG_LINES:]) or "(no log)")
+            lines = [(stamp, l) for stamp, l in lines if any(w in l.lower() for w in options)]
+        # The real (local) time next to the simulated hour, as in the other tabs.
+        text = "\n".join(f"{local_clock(stamp)}  {line}" for stamp, line in lines[-LOG_LINES:])
+        self.set_text(self.sched_text, text or "(no log)")
 
     def event(self, text):
         self.event_queue.put(time.strftime("%H:%M:%S ") + text)
@@ -516,7 +556,7 @@ class Dashboard:
         if "pod_log" in snap and snap["selected_pod"] == self.selected_pod:
             self.set_text(self.pod_text, snap["pod_log"] or "(no log)")
         if "events" in snap:
-            self.set_text(self.events_text, "\n".join(snap["events"].splitlines()[-200:]))
+            self.set_text(self.events_text, snap["events"])
         if self.status.get() == "Reading the cluster...":
             self.status.set("Ready.")
 

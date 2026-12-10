@@ -49,8 +49,8 @@ public class HeartbeatMonitorTest {
     }
 
     @Test public void missedHeartbeatConfigurationIsValidated() {
-        assertEquals(6, HeartbeatMonitor.parseMissedLimit(null));
-        assertEquals(6, HeartbeatMonitor.parseMissedLimit(""));
+        assertEquals(2, HeartbeatMonitor.parseMissedLimit(null));
+        assertEquals(2, HeartbeatMonitor.parseMissedLimit(""));
         assertEquals(1, HeartbeatMonitor.parseMissedLimit("1"));
         assertEquals(12, HeartbeatMonitor.parseMissedLimit("12"));
         assertEquals(1844674407, HeartbeatMonitor.parseMissedLimit("1844674407"));
