@@ -153,8 +153,9 @@ Limits that follow:
 ## Where to see it
 
 - **Dashboard:** `python dashboard/dashboard.py` shows per machine whether
-  it registers or heartbeats (Joined), and registers/s and accepts/s, which
-  drop to 0 once every machine has joined.
+  the scheduler hears its heartbeats (Joined) or has accepted it and waits for
+  it to join Kafka ("Accepted, joining Kafka"). It reads this from the
+  scheduler's HTTP API (`GET /api/machines`), not from MQTT.
 - **Joining:** machine logs (`Waiting...`, `Accepted...`, `Joined...`) and the
   scheduler log (`heartbeat: first one from BOILING-1`). In Freelens:
   Workloads > Pods > a machine Pod > Logs.

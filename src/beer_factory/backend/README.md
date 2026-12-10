@@ -27,6 +27,21 @@ Stops persist in `brewery:stopped_machines` until resume. `STOP_ACK` confirms th
 stop; the interrupted batch stays failed. Resume requires a live heartbeat and
 confirmed STOP/FLUSH.
 
+## HTTP API
+
+`Scheduler.run()` first starts `ApiServer` (JDK `HttpServer`, JSON via Gson) on
+`API_PORT` (default 8080), so the API lives exactly as long as a run. Operators
+and the dashboard use it instead of MQTT:
+
+- `POST /api/machines/BOILING-0/stop` and `/resume` call `requestControl` above
+  and wait up to 5 s for the scheduler thread's answer.
+- `GET /api/status` and `GET /api/machines` read a `PlantView` snapshot that the
+  scheduler thread rebuilds about once a second, plus Postgres and Redis through
+  their own connections.
+
+HTTP threads never touch scheduler state. The endpoints are listed in
+[dashboard/README.md](../dashboard/README.md#the-schedulers-api).
+
 ## Docker
 
 From `src/beer_factory`, build with one command; no host Java or Maven is needed:

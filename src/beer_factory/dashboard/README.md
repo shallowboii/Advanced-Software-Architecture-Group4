@@ -68,7 +68,7 @@ works.
 
 JSON over HTTP on port 8080 of `service/backend-api`
 (code: [ApiServer.java](../backend/src/main/java/ApiServer.java)). To call it
-yourself during a run:
+yourself during a run (in Windows PowerShell, type `curl.exe`):
 
 ```sh
 kubectl -n beer-factory port-forward service/backend-api 8080:8080

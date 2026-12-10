@@ -210,29 +210,7 @@ public class SchedulerRecoveryTest {
         assertTrue(scheduler.allDone());
     }
 
-    @ParameterizedTest
-    @CsvSource({"false", "true"})
-    public void operatorControlTopicStopsAndResumesByName(boolean useStar) {
-        // What the dashboard publishes on the MQTT "control" topic.
-        Scheduler scheduler = scheduler(useStar);
-        int id = BackendConfig.ID_BASE;
-        String name = new MachineId("mashing", id).name();
-        receiveHeartbeat(useStar, "mashing", System.nanoTime());
-        scheduler.heartbeats.receiveControl("stop " + name + "\n");
-        scheduler.heartbeats.receiveControl("explode " + name);
-        scheduler.heartbeats.receiveControl("stop NOT-A-MACHINE");
-        scheduler.heartbeats.receiveControl("stop");
-        scheduler.pollHeartbeats();
-        assertFalse(scheduler.recovery.available("mashing", id));
-        assertEquals(1, producer.history().size());
-        assertEquals("STOP", Wire.decode(producer.history().get(0).value()).type());
-        String command = Wire.decode(producer.history().get(0).value()).messageId();
-        byte[] ack = Wire.encodeStatus("STOP_ACK", "mashing", id, "", "", "", command);
-        scheduler.consume(new ConsumerRecord<>(BackendConfig.topic("mashing"), 0, 11, String.valueOf(id), ack));
-        scheduler.heartbeats.receiveControl("resume " + name);
-        receiveHeartbeat(useStar, "mashing", System.nanoTime());
-        assertTrue(scheduler.recovery.available("mashing", id));
-    }
+    // Operator STOP / resume by machine name over HTTP: ApiServerTest.
 
     @ParameterizedTest
     @CsvSource({"false", "true"})
