@@ -65,8 +65,8 @@ spec:
     - name: backend
       image: docker.io/beer-factory/backend:dev
       imagePullPolicy: IfNotPresent
-      # Choose GreedyScheduler or StarScheduler, followed by the batch count.
-      args: ["StarScheduler", "48"]
+      # Choose scheduler.GreedyScheduler or scheduler.StarScheduler, followed by the batch count.
+      args: ["scheduler.StarScheduler", "48"]
       ports:
         - name: http
           containerPort: 8080

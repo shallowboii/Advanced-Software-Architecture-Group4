@@ -2,7 +2,8 @@
 
 The backend and production schedulers share one Maven project at `backend/pom.xml`,
 with application code in `src/main/java` and tests in `src/test/java`.
-`GreedyScheduler` and `StarScheduler` are the supported scheduler entry points.
+`scheduler.GreedyScheduler` and `scheduler.StarScheduler` are the supported
+scheduler entry points.
 
 The real plant has one machine of each type, except for 24
 `fermentation_maturation` tanks numbered 0 through 23. Kubernetes configuration
@@ -18,6 +19,21 @@ Between two steps, a batch waits in a Postgres `Inventory` buffer that holds one
 A step takes its input on `RUNNING`; a batch that fails before that (a STOP right after
 its START) has its input thrown away, or the buffer would stay full and stop the plant.
 Each run starts with empty buffers; `finished_beer` keeps counting across runs.
+
+## Packages
+
+| Package | Classes | What it does |
+|---|---|---|
+| `plant` | `Plant`, `MachineId`, `SimulationClock` | the process steps, machine names and the time scale; used by all the others |
+| `infra` | `BackendConfig`, `Wire`, `InventoryService`, `PostgresDatabase`, `SchedulerStore` | configuration and clients, the Kafka message format, Postgres and Redis |
+| `recovery` | `SchedulerRecovery`, `HeartbeatMonitor`, `MachineHeartbeats`, `StoppedMachines`, `RedisMachineSet`, `PendingMachineCommand` | MQTT heartbeats and registration, quarantine and FLUSH, operator STOP and resume |
+| `api` | `ApiServer`, `PlantView`, `EventLog` | the HTTP API for the dashboard |
+| `scheduler` | `Scheduler`, `StarScheduler`, `GreedyScheduler`, `MockMachines` | the run loop and the two strategies (the entry points), and the mock machines |
+
+Each package uses only the ones above it in the table, never one below:
+`scheduler` drives everything, and nothing depends on `scheduler`. Tests sit in the
+same package as the class they test. `scheduler.SchedulerFixture` gives the `api`
+and `infra` tests a scheduler with a mock producer and Redis in memory.
 
 ## Machine control
 
@@ -74,8 +90,8 @@ docker run --rm --network beer-factory --env-file deploy/config/simulation.env \
   beer-factory/backend:dev
 ```
 
-To select Greedy and ten batches, append `GreedyScheduler 10` to that command.
-To run the mock machines, append `MockMachines` instead. Java runs directly
+To select Greedy and ten batches, append `scheduler.GreedyScheduler 10` to that
+command. To run the mock machines, append `scheduler.MockMachines` instead. Java runs directly
 as the container's main process and receives container stop signals.
 
 The image defaults to `KAFKA_BROKERS=kafka:9093`,
@@ -87,7 +103,7 @@ Redis, MQTT credential and simulation-time environment variables still apply.
 `deploy/scripts/images.sh` also builds, loads into Minikube, and exports the
 backend image alongside the six controller images. `kubectl apply -k deploy`
 starts the scheduler in a plain backend Pod. Choose the scheduler class and batch
-count through `args` in `deploy/backend.yaml` (default: `StarScheduler 48`).
+count through `args` in `deploy/backend.yaml` (default: `scheduler.StarScheduler 48`).
 The Pod finishes after that run and is not restarted automatically. See the
 deployment README for recreating it to start another run.
 
@@ -103,7 +119,7 @@ From `src/beer_factory`, first load the shared time setting:
 set -a
 . ./deploy/config/simulation.env
 set +a
-mvn -f backend/pom.xml compile exec:java -Dexec.mainClass=MockMachines
+mvn -f backend/pom.xml compile exec:java -Dexec.mainClass=scheduler.MockMachines
 ```
 
 Wait for the mock's `ready` log, then start a scheduler in a second terminal

@@ -133,10 +133,10 @@ known bugs: [machine discovery](../../docs/machine-discovery.md).
 Edit the backend container arguments in `deploy/backend.yaml`:
 
 ```yaml
-args: ["GreedyScheduler", "48"]
+args: ["scheduler.GreedyScheduler", "48"]
 ```
 
-Use `StarScheduler` to choose Star and change the second argument for the batch
+Use `scheduler.StarScheduler` to choose Star and change the second argument for the batch
 count (1 through 100). This overrides the image's default arguments.
 
 To start another run, or apply a changed scheduler, batch count, or timescale,

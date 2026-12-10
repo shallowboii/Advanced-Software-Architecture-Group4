@@ -96,7 +96,7 @@ works.
 ## The scheduler's API
 
 JSON over HTTP on port 8080 of `service/backend-api`
-(code: [ApiServer.java](../backend/src/main/java/ApiServer.java)). To call it
+(code: [ApiServer.java](../backend/src/main/java/api/ApiServer.java)). To call it
 yourself during a run (in Windows PowerShell, type `curl.exe`):
 
 ```sh
