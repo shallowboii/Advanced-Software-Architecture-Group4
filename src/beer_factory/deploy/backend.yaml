@@ -1,3 +1,17 @@
+# The scheduler's HTTP API, used by the dashboard (see dashboard/README.md).
+# It exists only while a run is going: the API lives in the scheduler process.
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend-api
+spec:
+  selector:
+    app.kubernetes.io/component: backend
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
 apiVersion: v1
 kind: Pod
 metadata:
@@ -53,6 +67,16 @@ spec:
       imagePullPolicy: IfNotPresent
       # Choose GreedyScheduler or StarScheduler, followed by the batch count.
       args: ["StarScheduler", "48"]
+      ports:
+        - name: http
+          containerPort: 8080
+      # Ready = the API answers. It starts first thing in a run, before Postgres,
+      # Redis and Kafka are connected.
+      readinessProbe:
+        httpGet:
+          path: /api/health
+          port: http
+        periodSeconds: 5
       envFrom:
         - configMapRef:
             name: machine-config

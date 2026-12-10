@@ -192,6 +192,7 @@ If you need to port forward a service outside of the cluster's network:
 kubectl -n beer-factory port-forward service/rabbitmq 15672:15672 1883:1883 5672:5672
 kubectl -n beer-factory port-forward service/kafka 9092:9092
 kubectl -n beer-factory port-forward service/redis 6379:6379
+kubectl -n beer-factory port-forward service/backend-api 8080:8080   # only during a run
 ```
 
 ## Check
