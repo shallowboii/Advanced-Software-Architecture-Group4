@@ -24,6 +24,12 @@ public final class SchedulerRecovery {
     private record Request(String action, String type, int id, CompletableFuture<StoppedMachines.View> result) {
     }
 
+    /** A machine as the API shows it: a recovery state, or ALIVE for the scheduler to refine. */
+    public record Health(String state, Long heartbeatAgeS) {
+    }
+
+    public static final String ALIVE = "ALIVE";
+
     public final HeartbeatMonitor monitor;
     private final Supplier<Producer<String, byte[]>> producer;
     private final Set<String> topics;
@@ -33,6 +39,8 @@ public final class SchedulerRecovery {
     private final String topicPrefix;
     private final InterruptionHandler interrupt;
     private final ConcurrentLinkedQueue<Request> requests = new ConcurrentLinkedQueue<>();
+    /** Registered and accepted, but no heartbeat yet: still joining Kafka. */
+    private final Set<MachineId> joining = new HashSet<>();
 
     private SchedulerRecovery(HeartbeatMonitor monitor, Supplier<Producer<String, byte[]>> producer,
             Set<String> topics, Map<String, MachineId> catalog, String topicPrefix,
@@ -76,6 +84,9 @@ public final class SchedulerRecovery {
     }
 
     public void heartbeat(String name, long receivedAtNanos) {
+        MachineId machine = catalog.get(name);
+        if (machine != null)
+            joining.remove(machine);
         monitor.heartbeat(name, receivedAtNanos);
     }
 
@@ -89,8 +100,27 @@ public final class SchedulerRecovery {
         if (machine == null)
             return false;
         monitor.forget(machine);
+        joining.add(machine);
         interrupt.interrupt(machine, "RESTARTED", "machine restarted during the batch");
         return true;
+    }
+
+    /** Null for a machine never heard of. Scheduler thread only. */
+    public Health health(MachineId machine, long now) {
+        HeartbeatMonitor.Health beat = monitor.health(machine, now);
+        Long age = beat == null ? null : beat.heartbeatAgeS();
+        String stopped = stops.status(machine);
+        if (stopped != null)
+            return new Health(stopped, age);
+        if (beat != null && beat.silent())
+            return new Health("QUARANTINED", age);
+        if (beat != null && beat.flushPending())
+            return new Health("FLUSHING", age);
+        if (beat != null && beat.alive())
+            return new Health(ALIVE, age);
+        if (beat != null || joining.contains(machine))
+            return new Health("JOINING", age);
+        return null;
     }
 
     public void poll(long nowNanos) {
@@ -167,6 +197,8 @@ public final class SchedulerRecovery {
     private void processRequests() {
         Request request;
         while ((request = requests.poll()) != null) {
+            if (request.result().isDone())
+                continue; // the API stopped waiting for it (ApiServer.control)
             try {
                 MachineId machine = findMachine(request.type(), request.id());
                 if (machine == null)

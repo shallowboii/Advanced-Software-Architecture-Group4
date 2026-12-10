@@ -17,6 +17,7 @@ import redis.clients.jedis.Jedis;
 public abstract class Scheduler {
     private static final int MAX_BATCHES = 100;
     private static final int DEFAULT_BATCHES = 6;
+    private static final long VIEW_INTERVAL_NS = 1_000_000_000L;
     protected static final Plant.Step[] PLANT = Plant.STEPS;
     protected static final int NUM_STEPS = PLANT.length;
     protected static final int TANK_STEP = Plant.TANK_STEP;
@@ -41,6 +42,8 @@ public abstract class Scheduler {
     protected final StepState[][] st;
     protected final boolean[] failed;
     protected final int[][] current = new int[NUM_STEPS][MAX_MACHINES];
+    /** Why the machine's last batch failed, e.g. "batch 3 failed: E_HEARTBEAT"; cleared by the next START. */
+    protected final String[][] lastFailure = new String[NUM_STEPS][MAX_MACHINES];
     protected Producer<String, byte[]> producer;
     protected Jedis redis;
     protected InventoryService inventory;
@@ -51,6 +54,11 @@ public abstract class Scheduler {
     /** On: a machine is used while it heartbeats (any instance up to MAX_MACHINES).
      *  Off: the planned PLANT machines are used without heartbeats (mocks, tests). */
     protected boolean discovery = BackendConfig.MACHINE_DISCOVERY;
+    /** STARTING, WAITING_FOR_MACHINES or RUNNING. */
+    private String phase = "STARTING";
+    /** What the API shows. Only the scheduler thread replaces it (publishView). */
+    private volatile PlantView view;
+    private long viewPublishedAt;
 
     protected Scheduler(int count) {
         if (count < 1 || count > MAX_BATCHES)
@@ -70,6 +78,45 @@ public abstract class Scheduler {
                 BackendConfig.ID_BASE, BackendConfig.TOPIC_PREFIX, () -> redis, () -> producer,
                 (machine, code, reason) -> onStatus(new Wire.Msg("ERROR", machine.type(), machine.id(),
                         "", code, reason, Double.NaN, "")));
+        publishView(System.nanoTime());
+    }
+
+    public PlantView view() {
+        return view;
+    }
+
+    /** Rebuilds what the API shows. Runs on the scheduler thread, which owns all of this state. */
+    void publishView(long now) {
+        viewPublishedAt = now;
+        List<PlantView.Machine> machines = new ArrayList<>();
+        for (int step = 0; step < NUM_STEPS; step++)
+            for (int machine = 0; machine < MAX_MACHINES; machine++) {
+                MachineId id = new MachineId(PLANT[step].name(), machine + BackendConfig.ID_BASE);
+                SchedulerRecovery.Health health = recovery.health(id, now);
+                if (health == null)
+                    continue; // never heard of
+                int batch = current[step][machine];
+                String state = health.state();
+                if (SchedulerRecovery.ALIVE.equals(state))
+                    state = batch < 0 ? "IDLE" : st[batch][step] == StepState.SENT ? "STARTING" : "WORKING";
+                machines.add(new PlantView.Machine(id.name(), id.type(), id.id(), state,
+                        batch < 0 ? null : batches[batch].id, health.heartbeatAgeS(), lastFailure[step][machine]));
+            }
+        int finished = 0;
+        int failures = 0;
+        for (int batch = 0; batch < n; batch++) {
+            if (st[batch][NUM_STEPS - 1] == StepState.DONE)
+                finished++;
+            if (failed[batch])
+                failures++;
+        }
+        view = new PlantView(getClass().getSimpleName(), phase, simHour(),
+                new PlantView.Batches(n, started, finished, failures), List.copyOf(machines));
+    }
+
+    private void setPhase(String next) {
+        phase = next;
+        publishView(System.nanoTime());
     }
 
     protected abstract void schedule();
@@ -113,6 +160,7 @@ public abstract class Scheduler {
                 String.valueOf(machineId), payload));
         st[batch][step] = StepState.SENT;
         current[step][machine] = batch;
+        lastFailure[step][machine] = null;
         log("%-16s machine %d START sent (batch %d)", PLANT[step].name(), machine + 1, batches[batch].id);
         return true;
     }
@@ -216,6 +264,7 @@ public abstract class Scheduler {
                 st[batch][step] = StepState.FAILED;
                 failed[batch] = true;
                 current[step][machine] = -1;
+                lastFailure[step][machine] = "batch " + batchId + " failed: " + message.errorCode();
                 batchFailed(batch);
                 System.err.printf("h%4d: ERROR %s machine %d (batch %d): %s %s%n", simHour(),
                         PLANT[step].name(), machine + 1, batchId, message.errorCode(), message.errorReason());
@@ -235,6 +284,9 @@ public abstract class Scheduler {
 
     protected void pollHeartbeats() {
         heartbeats.poll(recovery, store);
+        long now = System.nanoTime();
+        if (now - viewPublishedAt >= VIEW_INTERVAL_NS)
+            publishView(now);
     }
 
     protected void consume(ConsumerRecord<String, byte[]> record) {
@@ -299,7 +351,15 @@ public abstract class Scheduler {
                 simHour(), started, failures);
     }
 
+    /** The API comes up first, so the dashboard also sees the run while it connects (phase STARTING). */
     public int run() {
+        try (var api = ApiServer.start(BackendConfig.API_PORT, this::view, recovery,
+                () -> ApiServer.readStores(inventory))) {
+            return produce();
+        }
+    }
+
+    private int produce() {
         PostgresDatabase.initialize();
         inventory = new InventoryService();
         try (Jedis connection = BackendConfig.redis()) {
@@ -319,8 +379,10 @@ public abstract class Scheduler {
                     pollKafka(consumer);
                     pollHeartbeats();
                 }
+                setPhase("WAITING_FOR_MACHINES");
                 waitForPlannedMachines(consumer);
                 startedAt = Instant.now();
+                setPhase("RUNNING");
                 while (!allDone()) {
                     pollHeartbeats();
                     schedule();

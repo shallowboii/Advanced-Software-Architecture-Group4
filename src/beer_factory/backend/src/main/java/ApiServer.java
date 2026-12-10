@@ -151,12 +151,18 @@ public final class ApiServer implements AutoCloseable {
         return status;
     }
 
-    /** Postgres inventory and the scheduler's Redis records, each through its own connection. */
+    /**
+     * Postgres inventory and the scheduler's Redis records, each through its own connection.
+     * inventory is null until the scheduler has set up Postgres.
+     */
     public static Map<String, Object> readStores(InventoryService inventory) {
         Map<String, Object> stores = new LinkedHashMap<>();
         List<String> errors = new ArrayList<>();
         try {
-            stores.put("inventory", inventory.all());
+            if (inventory == null)
+                errors.add("Postgres: not set up yet");
+            else
+                stores.put("inventory", inventory.all());
         } catch (SQLException | RuntimeException ex) {
             errors.add("Postgres: " + ex.getMessage());
         }
