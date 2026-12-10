@@ -53,7 +53,8 @@ public class SchedulerRecoveryTest {
         return scheduler;
     }
 
-    private void prepareConsumer(SchedulerRecovery recovery) {
+    /** Gives the recovery its Kafka read positions, so it may send STOP and FLUSH. */
+    static void prepareConsumer(SchedulerRecovery recovery) {
         try (MockConsumer<String, byte[]> consumer = new MockConsumer<>(OffsetResetStrategy.LATEST)) {
             var partitions = Arrays.stream(Plant.STEPS)
                     .map(step -> new TopicPartition(BackendConfig.topic(step.name()), 0)).toList();
