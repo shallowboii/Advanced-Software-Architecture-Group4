@@ -53,8 +53,8 @@ class BackendApi:
         self.round_trip = None   # seconds the last request took
 
     def keep_forwarding(self):
-        """Restart the port-forward whenever it ends: after "New run" replaced the
-        scheduler Pod, or while there is no scheduler Pod to forward to."""
+        """Restart the port-forward whenever it ends: after "Restart scheduler" replaced
+        the scheduler Pod, or while there is no scheduler Pod to forward to."""
         while True:
             if self.forward is None or self.forward.poll() is not None:
                 self.forward = subprocess.Popen(
@@ -110,7 +110,7 @@ class BackendApi:
             update["problem"] = f"scheduler API answers {code} to /api/events: {page.get('error')}"
             if code == 404:
                 update["problem"] += (" - the backend image is older than this dashboard; run "
-                                      "images.sh build and load-minikube, then New run")
+                                      "images.sh build and load-minikube, then Restart scheduler")
         return update
 
     def command(self, path):

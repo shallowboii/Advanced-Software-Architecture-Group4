@@ -1,10 +1,9 @@
 """Everything the dashboard does with kubectl: reading the cluster (Pods,
 StatefulSets, the backend Pod, logs, events) and the cluster buttons (apply,
-new run, images, scale, shut down, freezing a container)."""
+restart the scheduler, images, scale, shut down, freezing a container)."""
 import concurrent.futures
 import json
 import os
-import re
 import shutil
 import subprocess
 
@@ -12,6 +11,7 @@ from timing import local_clock
 
 NAMESPACE = "beer-factory"
 MACHINES = "app.kubernetes.io/component=machine"
+BACKEND = "app.kubernetes.io/component=backend"   # the scheduler Deployment's Pod
 TYPES = ["mashing", "lautering", "boiling", "whirlpooling",
          "fermentation-maturation", "filtering"]
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # src/beer_factory
@@ -86,15 +86,21 @@ def pod_status(pod):
     return "Starting" if phase == "Running" else phase
 
 
+def newest(pods):
+    """The latest backend Pod, or None. While the Deployment replaces the scheduler,
+    the old Pod may still be stopping next to the new one."""
+    return max(pods, key=lambda pod: pod["metadata"]["creationTimestamp"], default=None)
+
+
 def take_snapshot(selected_pod, tab):
     """What the window shows of the cluster, read in parallel (kubectl is slow)."""
     jobs = {
         "pods": lambda: kubectl_out("get", "pods", "-l", MACHINES, "-o", "json"),
         "sets": lambda: kubectl_out("get", "statefulsets", "-l", MACHINES, "-o", "json"),
-        "backend": lambda: kubectl_out("get", "pod", "backend", "-o", "json"),
+        "backend": lambda: kubectl_out("get", "pods", "-l", BACKEND, "-o", "json"),
     }
     if tab == "Scheduler log":
-        jobs["log"] = lambda: kubectl_out("logs", "pod/backend", "-c", "backend", "--timestamps",
+        jobs["log"] = lambda: kubectl_out("logs", "deployment/backend", "-c", "backend", "--timestamps",
                                           timeout=20)
     if tab == "Machine log" and selected_pod:
         jobs["pod_log"] = lambda: kubectl_out("logs", f"pod/{selected_pod}", "--tail=300")
@@ -106,7 +112,7 @@ def take_snapshot(selected_pod, tab):
     snap["pods"] = json.loads(snap["pods"] or '{"items": []}')["items"]
     snap["sets"] = {s["metadata"]["name"]: s for s in
                     json.loads(snap["sets"] or '{"items": []}')["items"]}
-    snap["backend"] = json.loads(snap["backend"]) if snap["backend"] else None
+    snap["backend"] = newest(json.loads(snap["backend"] or '{"items": []}')["items"])
     if "log" in snap:
         snap["log"] = split_timestamps(snap["log"])
     snap["selected_pod"] = selected_pod
@@ -126,16 +132,9 @@ def scale(machine_type, change):
     return kubectl("scale", f"statefulset/{machine_type}", f"--replicas={replicas}")[1]
 
 
-def new_run():
-    """Recreate only the backend Pod, so added or removed instances stay."""
-    kubectl("delete", "pod", "backend", "--ignore-not-found")
-    ok, manifests = kubectl("kustomize", DEPLOY_DIR)
-    if not ok:
-        return manifests
-    for doc in manifests.split("\n---\n"):
-        if re.search(r"^kind: Pod$", doc, re.M) and re.search(r"^  name: backend$", doc, re.M):
-            return kubectl("apply", "-f", "-", stdin=doc)[1]
-    return "backend Pod not found in the manifests"
+def restart_scheduler():
+    """A new scheduler process: batch numbers start at 1 again. Machines stay."""
+    return kubectl("rollout", "restart", "deployment/backend")[1]
 
 
 def load_images():
@@ -148,7 +147,7 @@ def load_images():
 
 
 def shut_down():
-    kubectl("delete", "pod", "backend", "--ignore-not-found", "--wait=false")
+    kubectl("scale", "deployment/backend", "--replicas=0")
     return kubectl("scale", "statefulset", "-l", MACHINES, "--replicas=0")[1]
 
 

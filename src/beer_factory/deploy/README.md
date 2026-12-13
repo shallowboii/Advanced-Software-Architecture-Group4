@@ -62,10 +62,10 @@ Use the same manifests for minikube and k3s:
 kubectl apply -k deploy
 kubectl -n beer-factory wait --for=condition=complete job/kafka-topics --timeout=600s
 kubectl -n beer-factory rollout status statefulset -l app.kubernetes.io/component=machine --timeout=600s
-kubectl -n beer-factory wait --for=condition=Ready pod/backend --timeout=600s
+kubectl -n beer-factory rollout status deployment/backend --timeout=600s
 ```
 
-The backend Pod is Ready once the scheduler's HTTP API answers (its readiness
+The backend is Ready once the scheduler's HTTP API answers (its readiness
 probe calls `/api/health`). Then watch and operate the factory from the
 dashboard ([dashboard/README.md](../dashboard/README.md)):
 
@@ -88,9 +88,19 @@ kubectl -n beer-factory delete deployment mashing lautering boiling whirlpooling
 kubectl apply -k deploy
 ```
 
-The setup script also builds and loads the backend image. A plain `backend` Pod
-starts the selected scheduler once RabbitMQ and Redis are reachable and all
-Kafka topics exist.
+The scheduler used to be a plain `backend` Pod. Delete that once, before or
+after applying, so it does not run next to the Deployment:
+
+```sh
+kubectl -n beer-factory delete pod backend --ignore-not-found
+```
+
+The setup script also builds and loads the backend image. The `backend`
+Deployment (1 replica, `Recreate`) starts the selected scheduler once RabbitMQ
+and Redis are reachable and all Kafka topics exist. It runs round after round
+of batches and never exits (`ROUNDS: "0"`, see
+[backend/README.md](../backend/README.md#rounds-247)); Kubernetes restarts it if
+it crashes.
 
 ## How machines join
 
@@ -136,17 +146,18 @@ Edit the backend container arguments in `deploy/backend.yaml`:
 args: ["scheduler.GreedyScheduler", "48"]
 ```
 
-Use `scheduler.StarScheduler` to choose Star and change the second argument for the batch
-count (1 through 100). This overrides the image's default arguments.
+Use `scheduler.StarScheduler` to choose Star and change the second argument for the
+batches per round (1 through 100). This overrides the image's default arguments.
 
-To start another run, or apply a changed scheduler, batch count, or timescale,
-recreate the backend Pod after the current run has finished:
+`kubectl apply -k deploy` replaces the scheduler with the changed one. To start
+again at batch 1 without a change:
 
 ```sh
-kubectl -n beer-factory delete pod backend --ignore-not-found
-kubectl apply -k deploy
-kubectl -n beer-factory logs -f pod/backend -c backend
+kubectl -n beer-factory rollout restart deployment/backend
+kubectl -n beer-factory logs -f deployment/backend -c backend
 ```
+
+Batches in flight are lost; the new scheduler FLUSHes every machine first.
 
 ## Simulation time
 
@@ -168,7 +179,7 @@ In `deploy/config/simulation.env`, injected through `machine-config`:
 HEARTBEAT_MISSED_LIMIT=2
 ```
 
-Apply changes while idle using the backend Pod recreation steps above.
+Apply changes with `kubectl apply -k deploy` (see Choose a scheduler).
 
 ```text
 Timeout           -> save TYPE-ID in Redis; fail active batch; block machine
@@ -232,8 +243,8 @@ kubectl -n beer-factory port-forward service/backend-api 8080:8080   # only duri
 kubectl -n beer-factory logs job/kafka-topics
 kubectl -n beer-factory logs mashing-0 -c machine
 kubectl -n beer-factory logs fermentation-maturation-23 -c machine
-kubectl -n beer-factory logs pod/backend -c backend
-kubectl -n beer-factory logs pod/backend -c wait-for-topics
+kubectl -n beer-factory logs deployment/backend -c backend
+kubectl -n beer-factory logs deployment/backend -c wait-for-topics
 kubectl -n beer-factory exec redis-0 -- redis-cli ping
 kubectl -n beer-factory get events --sort-by=.lastTimestamp
 ```
@@ -242,15 +253,15 @@ kubectl -n beer-factory get events --sort-by=.lastTimestamp
 
 For minikube:
 
-Rebuild while the factory is idle. Recreating the backend starts a new run,
-with the new backend image (the scheduler and its API).
+Restarting the machines fails the batches they work on, so rebuild them while
+the factory is idle. Restarting the backend starts a new scheduler with the new
+image (the scheduler and its API) at batch 1.
 
 ```sh
 sh deploy/scripts/images.sh build
 sh deploy/scripts/images.sh load-minikube
 kubectl -n beer-factory rollout restart statefulset -l app.kubernetes.io/component=machine
-kubectl -n beer-factory delete pod backend --ignore-not-found
-kubectl apply -k deploy
+kubectl -n beer-factory rollout restart deployment/backend
 ```
 
 For k3s:
@@ -268,7 +279,6 @@ kubectl apply -k deploy
 To stop everything but keep data:
 
 ```sh
-kubectl -n beer-factory delete pod backend --ignore-not-found
 kubectl -n beer-factory delete deployments,statefulsets,jobs --all
 ```
 

@@ -1,7 +1,8 @@
 # Used by the deploy-application job in .github/workflows/cicd.yml.
 #
 # Deploys exactly the same manifests as src/beer_factory/deploy, but tells the
-# scheduler to produce only 2 batches so the run finishes within a few minutes.
+# scheduler to run 2 rounds of 1 batch and then exit, so it finishes within a
+# few minutes and shows that a second round follows the first.
 #
 # Run it yourself against any cluster that has the images loaded:
 #   kubectl apply -k .github/smoke-test
@@ -12,11 +13,14 @@ resources:
   - ../../src/beer_factory/deploy
 
 patches:
-  # The backend's arguments are [scheduler, batch count]; replace the batch count.
+  # The backend's arguments are [scheduler, batches per round]; env 0 is ROUNDS.
   - target:
-      kind: Pod
+      kind: Deployment
       name: backend
     patch: |
       - op: replace
-        path: /spec/containers/0/args/1
+        path: /spec/template/spec/containers/0/args/1
+        value: "1"
+      - op: replace
+        path: /spec/template/spec/containers/0/env/0/value
         value: "2"

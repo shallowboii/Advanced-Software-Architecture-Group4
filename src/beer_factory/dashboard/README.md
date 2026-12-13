@@ -25,10 +25,11 @@ It needs no Python packages. It has two sources:
 - **`kubectl`** every 3 seconds for the cluster itself: Pods, scaling, restarts,
   logs, events.
 
-The API lives in the scheduler process, so it answers only while a run is
-going. Between runs the table shows `?` for the scheduler's view with the
-reason (run over, no scheduler Pod, or a scheduler image older than the
-dashboard), and the kubectl buttons keep working.
+The API lives in the scheduler process, which runs round after round of
+batches, so it answers 24/7. While the scheduler (re)starts, the table shows `?`
+for the scheduler's view with the reason (no scheduler Pod, or a scheduler image
+older than the dashboard), and the kubectl buttons keep working. The top bar
+shows the round and that round's batches.
 
 ```text
 dashboard --HTTP (kubectl port-forward)--> backend-api --> scheduler --Kafka--> machines
@@ -77,7 +78,7 @@ No clocks are compared: the laptop's and the cluster's may differ.
 | Button | What happens |
 |---|---|
 | Start everything | `kubectl apply -k deploy` |
-| New run | Restarts the scheduler Pod. Joined machines are reused. |
+| Restart scheduler | `kubectl rollout restart deployment/backend`: a new scheduler process, batches from 1 again. Joined machines are reused; each gets a FLUSH first, so batches of the old scheduler are dropped. |
 | Load images into minikube | `deploy/scripts/images.sh load-minikube` |
 | + Add / - Remove instance | Scales the selected machine type's StatefulSet. |
 | Restart selected Pod | Deletes the Pod. The scheduler sees it register again, and its batch fails with `RESTARTED`. |
@@ -85,7 +86,7 @@ No clocks are compared: the laptop's and the cluster's may differ.
 | EMERGENCY STOP ALL | `POST /api/machines/stop`, no confirmation. Every machine the scheduler knows fails its batch (`E_STOPPED`) and gets a STOP; timed until the last STOP_ACK. |
 | Resume all | `POST /api/machines/resume`: every stopped machine that may resume (STOP_ACK in, heartbeating). The others answer `REFUSED: ...`. |
 | Freeze heartbeats 20 s | Pauses the Pod's container. After 10 s the scheduler quarantines the machine, and it gets a FLUSH once it is back. |
-| SHUT DOWN EVERYTHING | Asks first, then deletes the scheduler Pod and scales every machine to 0. Kafka, RabbitMQ, Redis and Postgres keep running. |
+| SHUT DOWN EVERYTHING | Asks first, then scales the scheduler Deployment and every machine to 0. Kafka, RabbitMQ, Redis and Postgres keep running. |
 
 The freeze lasts 20 s on purpose. It must outlast the quarantine limit
 (`HEARTBEAT_MISSED_LIMIT=2` heartbeats of 5 s = 10 s), and end before Kafka drops

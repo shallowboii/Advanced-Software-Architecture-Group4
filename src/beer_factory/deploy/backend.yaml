@@ -1,5 +1,5 @@
 # The scheduler's HTTP API, used by the dashboard (see dashboard/README.md).
-# It exists only while a run is going: the API lives in the scheduler process.
+# The API lives in the scheduler process, which runs 24/7 (ROUNDS: "0" below).
 apiVersion: v1
 kind: Service
 metadata:
@@ -12,107 +12,126 @@ spec:
       port: 8080
       targetPort: http
 ---
-apiVersion: v1
-kind: Pod
+# The scheduler runs round after round of batches and never exits. As a
+# Deployment it is restarted if it crashes, and `kubectl apply` of a new image
+# replaces it. Recreate stops the old scheduler before the new one starts: two
+# schedulers must never command the same machines. The new one FLUSHes every
+# machine on its first heartbeat, so batches of the old one are dropped.
+apiVersion: apps/v1
+kind: Deployment
 metadata:
   name: backend
   labels:
     app.kubernetes.io/name: backend
     app.kubernetes.io/component: backend
 spec:
-  restartPolicy: Never
-  # Avoid generated REDIS_PORT=tcp://... overriding the scheduler's numeric port.
-  enableServiceLinks: false
-  automountServiceAccountToken: false
-  initContainers:
-    - name: wait-for-brokers
-      image: busybox:1.37.0
-      command:
-        - /bin/sh
-        - -ec
-        - |
-          until nc -z -w 2 rabbitmq 1883 && nc -z -w 2 redis 6379; do
-            echo "Waiting for RabbitMQ and Redis..."
-            sleep 2
-          done
-      resources:
-        requests:
-          cpu: 10m
-          memory: 16Mi
-        limits:
-          cpu: 100m
-          memory: 32Mi
-    # Machines are not waited for here: they join only after the scheduler
-    # accepts their heartbeats, and the scheduler waits for them itself.
-    - name: wait-for-topics
-      image: apache/kafka:4.4.0
-      command: [/bin/sh, /bootstrap/wait-for-topics.sh]
-      env:
-        - name: KAFKA_HEAP_OPTS
-          value: -Xms32m -Xmx128m
-      resources:
-        requests:
-          cpu: 50m
-          memory: 128Mi
-        limits:
-          cpu: "1"
-          memory: 384Mi
-      volumeMounts:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: backend
+        app.kubernetes.io/component: backend
+    spec:
+      # Avoid generated REDIS_PORT=tcp://... overriding the scheduler's numeric port.
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      initContainers:
+        - name: wait-for-brokers
+          image: busybox:1.37.0
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              until nc -z -w 2 rabbitmq 1883 && nc -z -w 2 redis 6379; do
+                echo "Waiting for RabbitMQ and Redis..."
+                sleep 2
+              done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
+        # Machines are not waited for here: they join only after the scheduler
+        # accepts their heartbeats, and the scheduler waits for them itself.
+        - name: wait-for-topics
+          image: apache/kafka:4.4.0
+          command: [/bin/sh, /bootstrap/wait-for-topics.sh]
+          env:
+            - name: KAFKA_HEAP_OPTS
+              value: -Xms32m -Xmx128m
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 384Mi
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /bootstrap
+              readOnly: true
+      containers:
+        - name: backend
+          image: docker.io/beer-factory/backend:dev
+          imagePullPolicy: IfNotPresent
+          # Choose scheduler.GreedyScheduler or scheduler.StarScheduler, followed by the batches per round.
+          args: ["scheduler.StarScheduler", "48"]
+          ports:
+            - name: http
+              containerPort: 8080
+          # Ready = the API answers. It starts first thing in a run, before Postgres,
+          # Redis and Kafka are connected.
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 5
+          envFrom:
+            - configMapRef:
+                name: machine-config
+          env:
+            # 0: one round of batches after the other, forever (see backend/README.md).
+            - name: ROUNDS
+              value: "0"
+            - name: POSTGRES_JDBC_URL
+              value: jdbc:postgresql://postgres-cluster-rw:5432/app?sslmode=require
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-cluster-app
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-cluster-app
+                  key: password
+            - name: MQTT_URI
+              value: tcp://$(MQTT_HOST):$(MQTT_PORT)
+            - name: MQTT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: messaging-credentials
+                  key: username
+            - name: MQTT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: messaging-credentials
+                  key: password
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      volumes:
         - name: bootstrap
-          mountPath: /bootstrap
-          readOnly: true
-  containers:
-    - name: backend
-      image: docker.io/beer-factory/backend:dev
-      imagePullPolicy: IfNotPresent
-      # Choose scheduler.GreedyScheduler or scheduler.StarScheduler, followed by the batch count.
-      args: ["scheduler.StarScheduler", "48"]
-      ports:
-        - name: http
-          containerPort: 8080
-      # Ready = the API answers. It starts first thing in a run, before Postgres,
-      # Redis and Kafka are connected.
-      readinessProbe:
-        httpGet:
-          path: /api/health
-          port: http
-        periodSeconds: 5
-      envFrom:
-        - configMapRef:
-            name: machine-config
-      env:
-        - name: POSTGRES_JDBC_URL
-          value: jdbc:postgresql://postgres-cluster-rw:5432/app?sslmode=require
-        - name: POSTGRES_USER
-          valueFrom:
-            secretKeyRef:
-              name: postgres-cluster-app
-              key: username
-        - name: POSTGRES_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: postgres-cluster-app
-              key: password
-        - name: MQTT_URI
-          value: tcp://$(MQTT_HOST):$(MQTT_PORT)
-        - name: MQTT_USERNAME
-          valueFrom:
-            secretKeyRef:
-              name: messaging-credentials
-              key: username
-        - name: MQTT_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: messaging-credentials
-              key: password
-      resources:
-        requests:
-          cpu: 100m
-          memory: 256Mi
-        limits:
-          cpu: "1"
-          memory: 512Mi
-  volumes:
-    - name: bootstrap
-      configMap:
-        name: backend-bootstrap
+          configMap:
+            name: backend-bootstrap

@@ -53,7 +53,10 @@ public abstract class Scheduler {
         }
     }
 
+    /** Batches per round. The arrays below hold the current round; batch ids keep counting
+     *  across rounds (round 2 of 48 starts at batch 49). */
     protected final int n;
+    private int round = 1;
     protected int started;
     protected final Batch[] batches;
     protected final StepState[][] st;
@@ -88,10 +91,7 @@ public abstract class Scheduler {
         batches = new Batch[n];
         st = new StepState[n][NUM_STEPS];
         failed = new boolean[n];
-        for (int batch = 0; batch < n; batch++)
-            batches[batch] = new Batch(batch + 1);
-        for (StepState[] row : st)
-            Arrays.fill(row, StepState.PENDING);
+        resetRound(1);
         for (int[] row : current)
             Arrays.fill(row, -1);
         // Track every possible instance, not only the planned ones: machines join at run time.
@@ -99,6 +99,29 @@ public abstract class Scheduler {
                 BackendConfig.ID_BASE, BackendConfig.TOPIC_PREFIX, () -> redis, () -> producer,
                 (machine, code, reason) -> onStatus(new Wire.Msg("ERROR", machine.type(), machine.id(),
                         "", code, reason, Double.NaN, "")));
+        publishView(System.nanoTime());
+    }
+
+    /** Fresh batches firstId..firstId+n-1, none started. Machines need no reset: a round
+     *  ends only when every batch is done or failed, so none is busy with one. */
+    private void resetRound(int firstId) {
+        started = 0;
+        Arrays.fill(failed, false);
+        for (int batch = 0; batch < n; batch++) {
+            batches[batch] = new Batch(firstId + batch);
+            Arrays.fill(st[batch], StepState.PENDING);
+        }
+    }
+
+    /** Called when the next round's batches are reset; a scheduler that plans ahead plans them here. */
+    protected void planRound() {
+    }
+
+    /** After a finished round: the next n batches, numbered on from the last one. */
+    void nextRound() {
+        round++;
+        resetRound(batches[n - 1].id + 1);
+        planRound();
         publishView(System.nanoTime());
     }
 
@@ -147,7 +170,7 @@ public abstract class Scheduler {
             if (failed[batch])
                 failures++;
         }
-        view = new PlantView(getClass().getSimpleName(), phase, simHour(),
+        view = new PlantView(getClass().getSimpleName(), phase, round, simHour(),
                 new PlantView.Batches(n, started, finished, failures), List.copyOf(machines));
         // Logged after publishing, so /api/machines already shows every change /api/events lists.
         long at = System.currentTimeMillis();
@@ -414,7 +437,11 @@ public abstract class Scheduler {
                 simHour(), started, failures);
     }
 
-    /** The API comes up first, so the dashboard also sees the run while it connects (phase STARTING). */
+    /**
+     * Runs BackendConfig.ROUNDS rounds (0: forever) and returns 1 if a batch failed in any.
+     * The API comes up first, so the dashboard also sees the run while it connects (phase STARTING),
+     * and stays up between rounds.
+     */
     public int run() {
         try (var api = ApiServer.start(BackendConfig.API_PORT, this::view, recovery, events,
                 () -> ApiServer.readStores(inventory))) {
@@ -426,7 +453,7 @@ public abstract class Scheduler {
         PostgresDatabase.initialize();
         inventory = new InventoryService();
         try {
-            inventory.emptyBuffers(); // batch numbers start again at 1: a batch left between two steps never moves on
+            inventory.emptyBuffers(); // batch numbers start again at 1: a batch left between two steps by an earlier process never moves on
         } catch (SQLException ex) {
             throw new IllegalStateException("Inventory buffers could not be emptied (SQLSTATE " + ex.getSQLState() + ")", ex);
         }
@@ -435,7 +462,8 @@ public abstract class Scheduler {
             redis.ping();
             store.reset();
             recovery.restoreRecoveries();
-            printPlan();
+            // Machines that outlived an earlier scheduler process may still work on its batches.
+            recovery.monitor.flushOnFirstHeartbeat();
             try (var kafkaProducer = BackendConfig.producer();
                     var consumer = BackendConfig.consumer("brewery-scheduler");
                     var mqtt = heartbeats) {
@@ -449,23 +477,36 @@ public abstract class Scheduler {
                 }
                 setPhase("WAITING_FOR_MACHINES");
                 waitForPlannedMachines(consumer);
-                startedAt = Instant.now();
-                setPhase("RUNNING");
-                while (!allDone()) {
-                    pollHeartbeats();
-                    schedule();
-                    refreshView(System.nanoTime(), false); // a START shows at once
-                    pollKafka(consumer);
-                    pollHeartbeats();
+                boolean anyFailed = false;
+                while (true) {
+                    anyFailed |= runRound(consumer) > 0;
+                    if (round == BackendConfig.ROUNDS)
+                        return anyFailed ? 1 : 0;
+                    nextRound();
                 }
-                int failures = 0;
-                for (boolean failure : failed)
-                    if (failure)
-                        failures++;
-                printSummary(failures);
-                return failures > 0 ? 1 : 0;
             }
         }
+    }
+
+    /** Schedules the current round's batches until each is done or failed; returns the failures. */
+    private int runRound(Consumer<String, byte[]> consumer) {
+        System.out.printf("%nRound %d: batches %d to %d%n", round, batches[0].id, batches[n - 1].id);
+        printPlan();
+        startedAt = Instant.now();
+        setPhase("RUNNING");
+        while (!allDone()) {
+            pollHeartbeats();
+            schedule();
+            refreshView(System.nanoTime(), false); // a START shows at once
+            pollKafka(consumer);
+            pollHeartbeats();
+        }
+        int failures = 0;
+        for (boolean failure : failed)
+            if (failure)
+                failures++;
+        printSummary(failures);
+        return failures;
     }
 
     protected static void launch(String[] args, IntFunction<? extends Scheduler> factory) {

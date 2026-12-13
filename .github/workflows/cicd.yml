@@ -256,16 +256,18 @@ jobs:
       # Its webhook rejects new Clusters until the operator is running.
       - name: Wait for the CloudNativePG operator
         run: kubectl -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=5m
-      - name: Deploy the factory (2 batches)
+      - name: Deploy the factory (2 rounds of 1 batch)
         run: kubectl apply -k .github/smoke-test
       # The backend's readiness probe calls the dashboard API (/api/health).
       - name: Wait for the backend API
-        run: kubectl -n beer-factory wait pod/backend --for=condition=Ready --timeout=10m
-      # Covers startup and the run. A failed run shows up as a timeout.
-      - name: Wait for the production run to finish
-        run: kubectl -n beer-factory wait pod/backend --for=jsonpath='{.status.phase}'=Succeeded --timeout=25m
+        run: kubectl -n beer-factory rollout status deployment/backend --timeout=10m
+      # Follows the scheduler log until it exits after its 2 rounds. Each round
+      # ends with a summary line; both must report 0 failed batches.
+      - name: Wait for both production rounds to finish
+        timeout-minutes: 25
+        run: test "$(kubectl -n beer-factory logs -f deployment/backend -c backend | grep -c 'failed batches: 0')" = 2
       - name: Show pods and scheduler logs
         if: always()
         run: |
           kubectl -n beer-factory get pods
-          kubectl -n beer-factory logs pod/backend -c backend --tail=100
+          kubectl -n beer-factory logs deployment/backend -c backend --tail=100

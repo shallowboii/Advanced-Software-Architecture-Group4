@@ -94,6 +94,21 @@ public class HeartbeatMonitorTest {
         assertTrue(monitor.available("fermentation_maturation", 30), "Unseen machines support mocks");
     }
 
+    @Test public void afterARestartEachMachinesFirstHeartbeatFlushesOnce() {
+        monitor.flushOnFirstHeartbeat();
+        monitor.heartbeat("BOILING-7", 0);
+        monitor.flushRecovered(producer, 0);
+        assertEquals("FLUSH", Wire.decode(producer.history().get(0).value()).type());
+        assertFalse(monitor.available("boiling", ID), "No START before the old batch is gone");
+        assertTrue(monitor.hasPendingRecovery());
+        assertTrue(status("IDLE", 1));
+        assertTrue(monitor.available("boiling", ID));
+        monitor.heartbeat("BOILING-7", INTERVAL);
+        monitor.flushRecovered(producer, INTERVAL);
+        assertEquals(1, producer.history().size(), "Only the first heartbeat flushes");
+        assertTrue(failures.isEmpty());
+    }
+
     @Test public void returningHeartbeatSendsBinaryFlushAndWaitsForANewerIdle() {
         recover(TIMEOUT);
         assertEquals(1, producer.history().size());

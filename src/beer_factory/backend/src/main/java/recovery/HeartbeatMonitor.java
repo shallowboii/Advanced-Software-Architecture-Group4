@@ -43,6 +43,7 @@ public final class HeartbeatMonitor {
     private final long timeout;
     private final Consumer<MachineId> onTimeout;
     private final RedisMachineSet stale;
+    private boolean flushOnFirstHeartbeat;
 
     public HeartbeatMonitor(Map<String, MachineId> catalog, String topicPrefix,
             long timeout, Consumer<MachineId> onTimeout, Supplier<Jedis> redis) {
@@ -77,6 +78,15 @@ public final class HeartbeatMonitor {
         }
     }
 
+    /**
+     * From now on, each machine's first heartbeat to this process starts a FLUSH: after a
+     * scheduler restart, machines may still work on batches the old process sent, and a busy
+     * machine ignores START. The machine gets no work until it answers IDLE.
+     */
+    public void flushOnFirstHeartbeat() {
+        flushOnFirstHeartbeat = true;
+    }
+
     public boolean heartbeat(String name, long receivedAt) {
         Entry e = entries.get(name);
         if (e == null)
@@ -84,7 +94,10 @@ public final class HeartbeatMonitor {
         // A gap must still be detected when both observations waited in the inbox.
         if (e.seen && !e.silent && receivedAt - e.lastSeen >= timeout)
             expire(e);
-        if (!e.seen)
+        if (!e.heard && flushOnFirstHeartbeat && e.command == null) {
+            e.command = new PendingMachineCommand(PendingMachineCommand.Type.FLUSH);
+            System.out.printf("heartbeat: first one from %s; FLUSH any earlier batch%n", name);
+        } else if (!e.seen)
             System.out.printf("heartbeat: first one from %s%n", name);
         else if (e.silent)
             System.out.printf("heartbeat: %s is back; FLUSH required%n", name);

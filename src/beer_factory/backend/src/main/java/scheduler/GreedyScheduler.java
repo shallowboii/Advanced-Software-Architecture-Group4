@@ -6,13 +6,19 @@ public class GreedyScheduler extends Scheduler {
     private record Plan(int[] machines, int[] starts, int finish) {
     }
 
-    private final Plan[] plans;
+    private Plan[] plans;
     protected final int[] tankOwner = new int[MAX_MACHINES];
 
     public GreedyScheduler(int count) {
         super(count);
-        started = n;
         Arrays.fill(tankOwner, -1);
+        planRound();
+    }
+
+    /** Plans the whole round up front, so every batch counts as released. */
+    @Override
+    protected void planRound() {
+        started = n;
         plans = plan();
     }
 

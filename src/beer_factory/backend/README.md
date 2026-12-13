@@ -52,7 +52,7 @@ confirmed STOP/FLUSH.
 ## HTTP API
 
 `Scheduler.run()` first starts `ApiServer` (JDK `HttpServer`, JSON via Gson) on
-`API_PORT` (default 8080), so the API lives exactly as long as a run. Operators
+`API_PORT` (default 8080), so the API lives as long as the scheduler process. Operators
 and the dashboard use it instead of MQTT:
 
 - `POST /api/machines/BOILING-0/stop` and `/resume` call `requestControl` above,
@@ -102,10 +102,28 @@ Redis, MQTT credential and simulation-time environment variables still apply.
 
 `deploy/scripts/images.sh` also builds, loads into Minikube, and exports the
 backend image alongside the six controller images. `kubectl apply -k deploy`
-starts the scheduler in a plain backend Pod. Choose the scheduler class and batch
-count through `args` in `deploy/backend.yaml` (default: `scheduler.StarScheduler 48`).
-The Pod finishes after that run and is not restarted automatically. See the
-deployment README for recreating it to start another run.
+starts the scheduler in the `backend` Deployment. Choose the scheduler class and
+batches per round through `args` in `deploy/backend.yaml` (default:
+`scheduler.StarScheduler 48`).
+
+## Rounds (24/7)
+
+The scheduler works in rounds of N batches (the second argument). A round ends
+when each of its batches is done or failed; the next round then starts at once,
+with batch ids counting on (round 2 of 48 starts at batch 49). Connections, the
+API and the recovery state (quarantined and stopped machines) carry over. The
+round number is in `GET /api/status`; `simHour` and `batches` are the current
+round's.
+
+`ROUNDS` sets how many rounds run before the process exits, with exit code 1 if
+any batch failed: `1` (the default, one run as in the experiments), or `0` for
+forever. `deploy/backend.yaml` sets `0`; the CI smoke test runs `2` rounds of 1.
+
+A new scheduler process (crash, new image, `rollout restart`) starts at batch 1
+again. Machines may still work on the old process's batches and would ignore
+its START, so each machine's first heartbeat to the new process triggers a
+FLUSH (`HeartbeatMonitor.flushOnFirstHeartbeat`); it gets work after its IDLE.
+Batches in flight when the scheduler stopped are lost.
 
 ## Mock machines
 

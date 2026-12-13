@@ -134,7 +134,7 @@ public class ApiServerTest {
         assertEquals("{\"ok\":true}", get("/api/health").body());
         var status = get("/api/status");
         assertEquals(200, status.statusCode());
-        assertEquals("{\"scheduler\":\"StarScheduler\",\"phase\":\"STARTING\",\"simHour\":0,"
+        assertEquals("{\"scheduler\":\"StarScheduler\",\"phase\":\"STARTING\",\"round\":1,\"simHour\":0,"
                 + "\"batches\":{\"total\":1,\"started\":1,\"finished\":0,\"failed\":0},"
                 + "\"inventory\":{\"wort\":1}}", status.body());
     }

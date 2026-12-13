@@ -72,10 +72,10 @@ It follows the same steps as the minikube setup in [src/beer_factory/deploy/READ
 
 1. [kind](https://kind.sigs.k8s.io/) starts a single-node Kubernetes cluster.
 2. The seven images built from this commit are pulled from GitHub Packages, renamed to the `docker.io/beer-factory/<name>:dev` names the manifests expect, and loaded into the cluster.
-3. `kubectl apply -k .github/smoke-test` deploys `src/beer_factory/deploy` unchanged, except that the scheduler produces 2 batches instead of 48. See [.github/smoke-test/kustomization.yaml](.github/smoke-test/kustomization.yaml).
-4. The job waits up to 25 minutes for the backend Pod to reach `Succeeded`. The scheduler exits successfully only when every batch has finished. Fermentation alone takes 336 simulated hours, which is about 6 real minutes.
+3. `kubectl apply -k .github/smoke-test` deploys `src/beer_factory/deploy` unchanged, except that the scheduler runs 2 rounds of 1 batch and then exits, instead of rounds of 48 forever. See [.github/smoke-test/kustomization.yaml](.github/smoke-test/kustomization.yaml).
+4. The job follows the scheduler's log for up to 25 minutes, until the scheduler exits. Each round ends with a summary line, and both must report `failed batches: 0`. Fermentation alone takes 336 simulated hours, which is about 6 real minutes per round.
 
-If the wait times out, the last step prints the Pod list and the scheduler's log.
+If the check fails or times out, the last step prints the Pod list and the scheduler's log.
 
 #### Running the same checks locally
 The unit tests run on Linux or WSL with `librdkafka-dev`, Java 17 and Maven installed. From `src/beer_factory`:

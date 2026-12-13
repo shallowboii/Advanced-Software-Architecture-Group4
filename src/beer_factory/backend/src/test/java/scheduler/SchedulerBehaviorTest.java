@@ -71,6 +71,18 @@ public class SchedulerBehaviorTest {
     @CsvSource({"false,1", "true,1", "false,6", "true,6", "false,100", "true,100"})
     public void completesEveryStepForEveryBatch(boolean star, int count) {
         setup(star, count);
+        runRound(count);
+        assertEquals(count * 6, producer.history().size());
+        for (int id = 1; id <= count; id++) {
+            String batch = "batch" + id;
+            assertEquals(List.of("mashing", "lautering", "boiling", "whirlpooling", "fermentation_maturation", "filtering"),
+                    producer.history().stream().map(record -> Wire.decode(record.value()))
+                            .filter(message -> message.batchId().equals(batch)).map(Wire.Msg::machineType).toList());
+        }
+    }
+
+    /** Every machine answers RUNNING then IDLE at once, until the round's count batches are done. */
+    private void runRound(int count) {
         for (int iteration = 0; iteration < count * 8; iteration++) {
             var commands = schedule();
             if (commands.isEmpty()) break;
@@ -81,14 +93,21 @@ public class SchedulerBehaviorTest {
                 status(command, "IDLE", command.batchId());
             }
         }
-        assertEquals(count * 6, producer.history().size());
         assertTrue(scheduler.allDone());
-        for (int id = 1; id <= count; id++) {
-            String batch = "batch" + id;
-            assertEquals(List.of("mashing", "lautering", "boiling", "whirlpooling", "fermentation_maturation", "filtering"),
-                    producer.history().stream().map(record -> Wire.decode(record.value()))
-                            .filter(message -> message.batchId().equals(batch)).map(Wire.Msg::machineType).toList());
-        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false", "true"})
+    public void nextRoundNumbersItsBatchesOnAndRunsThemAll(boolean star) {
+        setup(star, 2);
+        runRound(2);
+        scheduler.nextRound();
+        assertFalse(scheduler.allDone());
+        runRound(2);
+        assertEquals(List.of("batch1", "batch2", "batch3", "batch4"), producer.history().stream()
+                .map(record -> Wire.decode(record.value()))
+                .filter(message -> message.machineType().equals("mashing")).map(Wire.Msg::batchId).toList());
+        assertEquals(2, scheduler.view().round());
     }
 
     @ParameterizedTest

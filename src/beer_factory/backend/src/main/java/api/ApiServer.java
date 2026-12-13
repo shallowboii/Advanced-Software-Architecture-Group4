@@ -206,6 +206,7 @@ public final class ApiServer implements AutoCloseable {
         Map<String, Object> status = new LinkedHashMap<>();
         status.put("scheduler", plant.scheduler());
         status.put("phase", plant.phase());
+        status.put("round", plant.round());
         status.put("simHour", plant.simHour());
         status.put("batches", plant.batches());
         status.putAll(stores.get());

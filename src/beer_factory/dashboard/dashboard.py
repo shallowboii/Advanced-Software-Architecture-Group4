@@ -9,7 +9,7 @@ sources:
   second: every machine state change and Kafka message (/api/events), what each
   machine works on, and every second batches and inventory. Operator STOP /
   resume, for one machine or all, are POSTs to it. The API lives in the
-  scheduler, so it answers only during a run.
+  scheduler, which runs round after round of batches, so it answers 24/7.
 - kubectl every 3 seconds for the cluster itself: Pods, scaling, restarts, logs,
   events, and freezing a container.
 
@@ -46,7 +46,8 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from api import API_LOCAL_PORT, API_PORT, WORK, BackendApi, describe, machine_name
-from cluster import (LOG_LINES, TYPES, apply_all, kubectl, load_images, new_run, pause_pod,
+from cluster import (LOG_LINES, TYPES, apply_all, kubectl, load_images, pause_pod,
+                     restart_scheduler,
                      pod_status, scale, shut_down, take_snapshot)
 from timing import StatusDelays, StopTrials, ago, clock, local_clock, shown_after
 from widgets import Feed, set_text, text_box
@@ -112,7 +113,7 @@ class Dashboard:
         buttons = ttk.Frame(top)
         buttons.pack(anchor="w", pady=(4, 0))
         for label, fn in [("Start everything (kubectl apply)", apply_all),
-                          ("New run (restart scheduler)", new_run),
+                          ("Restart scheduler (batches from 1)", restart_scheduler),
                           ("Load images into minikube", load_images)]:
             ttk.Button(buttons, text=label,
                        command=lambda l=label, f=fn: self.do(l, f)).pack(side="left", padx=2)
@@ -369,16 +370,15 @@ class Dashboard:
             if container.get("restartCount"):
                 state += f", {container['restartCount']} restarts"
             exit_code = ((container.get("state") or {}).get("terminated") or {}).get("exitCode")
-            if exit_code:  # Scheduler.produce exits 1 when any batch failed
-                state += f" (exit code {exit_code}: some batches failed, or it crashed)"
+            if exit_code:  # with ROUNDS=0 it only exits when it crashed
+                state += f" (last exit code {exit_code})"
         status = self.plant
         if status is not None:
             batches = status["batches"]
             run = (f"{status['scheduler']}, {status['phase'].replace('_', ' ').lower()}, "
-                   f"sim hour {status['simHour']}   |   batches finished: "
-                   f"{batches['finished']}/{batches['total']}   failed: {batches['failed']}")
-        elif backend is not None and backend["status"].get("phase") in ("Succeeded", "Failed"):
-            run = "run over (its summary is at the end of the Scheduler log)"
+                   f"round {status['round']}, sim hour {status['simHour']}   |   this round's "
+                   f"batches finished: {batches['finished']}/{batches['total']}   "
+                   f"failed: {batches['failed']}")
         else:
             run = "no answer from the scheduler API"
         self.summary.set(f"Scheduler (backend Pod): {state}   |   {run}")
@@ -396,14 +396,12 @@ class Dashboard:
 
     def no_api_reason(self):
         """Why the table has no machine states. The API lives in the scheduler process,
-        so it is gone once a run is over."""
+        so it is gone while that (re)starts."""
         if self.api_problem:
             return "scheduler image too old for this dashboard"
         backend = self.cluster["backend"] if self.cluster else None
         if backend is None:
-            return "no scheduler Pod: press New run"
-        if backend["status"].get("phase") in ("Succeeded", "Failed"):
-            return "run over: press New run"
+            return "no scheduler Pod: press Start everything"
         return "scheduler API not reachable"
 
     def work(self, pod, machine, api_up, now):
@@ -462,14 +460,14 @@ class Dashboard:
     def show_plant_state(self, now):
         status, machines = self.plant, self.machines or {}
         if status is None:
-            set_text(self.plant_text, "The scheduler API is not reachable: no scheduler "
-                                      "run, or the port-forward is still starting.", log=False)
+            set_text(self.plant_text, "The scheduler API is not reachable: the scheduler "
+                                      "or the port-forward is still starting.", log=False)
             return
         batches = status["batches"]
         lines = ["What the scheduler reports (GET /api/status and /api/machines)", "",
                  f"Scheduler: {status['scheduler']}   phase: {status['phase']}   "
-                 f"sim hour: {status['simHour']}",
-                 f"Batches: {batches['total']} planned, {batches['started']} started, "
+                 f"round: {status['round']}   sim hour: {status['simHour']}",
+                 f"Batches this round: {batches['total']} planned, {batches['started']} started, "
                  f"{batches['finished']} finished, {batches['failed']} failed", ""]
         lines.append("Inventory (Postgres):")
         lines += [f"    {k:<24} {v}" for k, v in (status.get("inventory") or {}).items()] or ["    -"]

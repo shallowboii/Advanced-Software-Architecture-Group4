@@ -36,6 +36,9 @@ public final class BackendConfig {
             SimulationClock.realNanosForSimulatedSeconds(5, SECONDS_PER_SIM_HOUR)));
     /** The dashboard's HTTP API (ApiServer). */
     public static final int API_PORT = Integer.parseInt(env("API_PORT", "8080"));
+    /** How many rounds of batches the scheduler runs before it exits; 0 runs forever (24/7,
+     *  as deploy/backend.yaml sets it). The default, 1, is one run, as for the experiments. */
+    public static final int ROUNDS = Integer.parseInt(env("ROUNDS", "1"));
 
     public static String env(String key, String fallback) {
         String value = System.getenv(key);
