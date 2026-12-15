@@ -28,4 +28,4 @@ ENV KAFKA_BROKERS=kafka:9093 \
     REDIS_HOST=redis
 USER 10001:10001
 ENTRYPOINT ["java", "-cp", "/app/classes:/app/lib/*"]
-CMD ["StarScheduler", "48"]
+CMD ["scheduler.StarScheduler", "48"]

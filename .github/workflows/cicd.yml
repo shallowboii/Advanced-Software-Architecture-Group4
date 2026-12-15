@@ -258,6 +258,9 @@ jobs:
         run: kubectl -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=5m
       - name: Deploy the factory (2 batches)
         run: kubectl apply -k .github/smoke-test
+      # The backend's readiness probe calls the dashboard API (/api/health).
+      - name: Wait for the backend API
+        run: kubectl -n beer-factory wait pod/backend --for=condition=Ready --timeout=10m
       # Covers startup and the run. A failed run shows up as a timeout.
       - name: Wait for the production run to finish
         run: kubectl -n beer-factory wait pod/backend --for=jsonpath='{.status.phase}'=Succeeded --timeout=25m

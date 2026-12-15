@@ -5,7 +5,11 @@ Deploying requires:
 - kubectl
 - k3s OR minikube
 
-All commands must be run from `src/beer_factory`.
+All commands must be run from `src/beer_factory`. They work in bash and in
+PowerShell, because each command is on one line: PowerShell does not continue
+a line with `\` (it would pass `\` to the command as an argument). On Windows:
+- the `sh` scripts need an `sh` on the PATH, for example Git Bash's;
+- in Windows PowerShell, type `curl.exe`: plain `curl` is `Invoke-WebRequest`.
 
 ## Minikube - Setup
 
@@ -16,6 +20,10 @@ kubectl config use-context beer-factory
 sh deploy/scripts/images.sh build
 sh deploy/scripts/images.sh load-minikube
 ```
+
+`build` must come first: `load-minikube` copies the images already in Docker
+into minikube and prints nothing when it works. Check with
+`minikube -p beer-factory image ls`.
 
 ## K3s - Setup
 
@@ -39,9 +47,12 @@ Your cluster must be running already.
 
 Install CloudNativePG's Resources:
 ```sh
-kubectl apply --server-side -f \
-    https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/main/releases/cnpg-1.31.0-rc1.yaml
-````
+kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/main/releases/cnpg-1.31.0-rc1.yaml
+kubectl -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=5m
+```
+
+The second command waits until the operator runs; until then it rejects the
+factory's Postgres `Cluster`.
 
 ### Start
 
@@ -50,9 +61,16 @@ Use the same manifests for minikube and k3s:
 ```sh
 kubectl apply -k deploy
 kubectl -n beer-factory wait --for=condition=complete job/kafka-topics --timeout=600s
-kubectl -n beer-factory rollout status statefulset \
-  -l app.kubernetes.io/component=machine --timeout=600s
+kubectl -n beer-factory rollout status statefulset -l app.kubernetes.io/component=machine --timeout=600s
 kubectl -n beer-factory wait --for=condition=Ready pod/backend --timeout=600s
+```
+
+The backend Pod is Ready once the scheduler's HTTP API answers (its readiness
+probe calls `/api/health`). Then watch and operate the factory from the
+dashboard ([dashboard/README.md](../dashboard/README.md)):
+
+```sh
+python dashboard/dashboard.py
 ```
 
 Every machine type is a StatefulSet: `mashing`, `lautering`, `boiling`,
@@ -66,8 +84,7 @@ If upgrading from the older manifests, remove their Deployments first, so two
 processes cannot claim the same machine ID:
 
 ```sh
-kubectl -n beer-factory delete deployment mashing lautering boiling whirlpooling \
-  filtering fermentation-maturation --ignore-not-found
+kubectl -n beer-factory delete deployment mashing lautering boiling whirlpooling filtering fermentation-maturation --ignore-not-found
 kubectl apply -k deploy
 ```
 
@@ -87,7 +104,7 @@ Machines do not use Kafka until a scheduler accepts them:
    can reach it (`Joined ...; ready for work`), it stops registering and sends
    heartbeats on `heartbeat` instead. A machine that heartbeats has joined: the
    scheduler logs `heartbeat: first one from BOILING-1` and may send it work.
-4. After 30 seconds without heartbeats the machine is quarantined: its batch
+4. After 10 seconds (2 missed heartbeats) the machine is quarantined: its batch
    fails and it gets work again only after a FLUSH (see "Machine failure and
    recovery"). A machine that registers again restarted; a batch it still had
    fails with `RESTARTED` instead of waiting forever.
@@ -106,7 +123,7 @@ To add a machine of any type, scale its StatefulSet, e.g. a second boiler
 kubectl -n beer-factory scale statefulset/boiling --replicas=2
 ```
 
-Scaling back down stops the highest ordinal; after 30 seconds of silence the
+Scaling back down stops the highest ordinal; after 10 seconds of silence the
 scheduler quarantines it (`brewery:stale_machines`), and the run still ends.
 Each type supports up to 64 machines. Trade-offs and
 known bugs: [machine discovery](../../docs/machine-discovery.md).
@@ -116,10 +133,10 @@ known bugs: [machine discovery](../../docs/machine-discovery.md).
 Edit the backend container arguments in `deploy/backend.yaml`:
 
 ```yaml
-args: ["GreedyScheduler", "48"]
+args: ["scheduler.GreedyScheduler", "48"]
 ```
 
-Use `StarScheduler` to choose Star and change the second argument for the batch
+Use `scheduler.StarScheduler` to choose Star and change the second argument for the batch
 count (1 through 100). This overrides the image's default arguments.
 
 To start another run, or apply a changed scheduler, batch count, or timescale,
@@ -148,7 +165,7 @@ In `deploy/config/simulation.env`, injected through `machine-config`:
 
 ```dotenv
 # Timeout = missed heartbeats * 5 real seconds, independent of simulation speed.
-HEARTBEAT_MISSED_LIMIT=6
+HEARTBEAT_MISSED_LIMIT=2
 ```
 
 Apply changes while idle using the backend Pod recreation steps above.
@@ -166,22 +183,36 @@ kubectl -n beer-factory exec redis-0 -- redis-cli SMEMBERS brewery:stale_machine
 # Example members: BOILING-0, FERMENTATION_MATURATION-23
 ```
 
-Operator STOP: publish `stop <NAME>` or `resume <NAME>` on the MQTT topic
-`control`. The scheduler fails the machine's batch, sends STOP and blocks the
-machine until it is resumed. Resume is refused until the STOP_ACK has arrived and
-the machine heartbeats. A stopped machine keeps the run from ending.
+Operator STOP: a POST to the scheduler's HTTP API (`service/backend-api`, port
+8080, only during a run). The scheduler fails the machine's batch, sends STOP on
+Kafka and blocks the machine until it is resumed. Resume is refused (`409`)
+until the STOP_ACK has arrived and the machine heartbeats. A stopped machine
+keeps the run from ending.
+
+```sh
+kubectl -n beer-factory port-forward service/backend-api 8080:8080
+curl -X POST localhost:8080/api/machines/BOILING-0/stop     # {"machine":"BOILING-0","status":"STOPPING","receivedAt":...}
+curl -X POST localhost:8080/api/machines/BOILING-0/resume   # {"machine":"BOILING-0","status":"ENABLED","receivedAt":...}
+curl -X POST localhost:8080/api/machines/stop               # emergency stop of every machine
+curl -X POST localhost:8080/api/machines/resume             # every stopped machine that may resume
+```
 
 ```text
 stop BOILING-0    -> operator: stop BOILING-0 -> STOPPING; control: BOILING-0 STOP sent
 STOP_ACK          -> control: BOILING-0 STOP_ACK received; stopped
 resume BOILING-0  -> operator: resume BOILING-0 -> ENABLED
+stop all          -> operator: stop all -> 29 machines; a STOP sent to each
 ```
 
+All endpoints are listed in [dashboard/README.md](../dashboard/README.md#the-schedulers-api).
+
 Try both paths from the dashboard (select a Pod, then "Simulate"):
-- **Operator STOP / Operator resume** publish on `control`.
-- **Freeze heartbeats 40 s** pauses the Pod's container inside minikube (`docker
-  pause`), so the machine is quarantined after 30 s and gets a FLUSH once it is
-  unpaused. It is unpaused after 40 s on purpose: the machine does not reconnect
+- **Operator STOP / Operator resume** call the API. **EMERGENCY STOP ALL** and
+  **Resume all** do it for every machine. The Communication tab times each stop
+  from the click to the machine's STOP_ACK (its safe state).
+- **Freeze heartbeats 20 s** pauses the Pod's container inside minikube (`docker
+  pause`), so the machine is quarantined after 10 s and gets a FLUSH once it is
+  unpaused. It is unpaused after 20 s on purpose: the machine does not reconnect
   to MQTT after 90 s of silence, and Kafka drops its consumer after 45 s.
 
 ## Access services
@@ -192,6 +223,7 @@ If you need to port forward a service outside of the cluster's network:
 kubectl -n beer-factory port-forward service/rabbitmq 15672:15672 1883:1883 5672:5672
 kubectl -n beer-factory port-forward service/kafka 9092:9092
 kubectl -n beer-factory port-forward service/redis 6379:6379
+kubectl -n beer-factory port-forward service/backend-api 8080:8080   # only during a run
 ```
 
 ## Check
@@ -210,7 +242,8 @@ kubectl -n beer-factory get events --sort-by=.lastTimestamp
 
 For minikube:
 
-Rebuild while the factory is idle. Recreating the backend starts a new run.
+Rebuild while the factory is idle. Recreating the backend starts a new run,
+with the new backend image (the scheduler and its API).
 
 ```sh
 sh deploy/scripts/images.sh build
@@ -232,7 +265,7 @@ kubectl apply -k deploy
 
 ## Stop or remove
 
-To stop everythng but keep data:
+To stop everything but keep data:
 
 ```sh
 kubectl -n beer-factory delete pod backend --ignore-not-found
@@ -247,8 +280,9 @@ To remove **everything**:
 kubectl delete namespace beer-factory
 ```
 
-## USEFUL COMMANDS
+## Useful commands
 
+```sh
 # Replace POD_NAME with a name from get pods
 kubectl -n beer-factory describe pod POD_NAME
 
@@ -259,4 +293,9 @@ kubectl -n beer-factory logs -f mashing-0 -c machine
 kubectl -n beer-factory logs job/kafka-topics
 
 # Run a command inside Redis
-kubectl -n beer-factory exec redis-0 -- redis-cli pin
+kubectl -n beer-factory exec redis-0 -- redis-cli ping
+
+# Ask the scheduler's API (during a run, with the backend-api port-forward open)
+curl localhost:8080/api/status
+curl localhost:8080/api/machines
+```
