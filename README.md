@@ -1,4 +1,4 @@
-# Beer Factory — Advanced Software Architecture and Analysis
+# Advanced Software Architecture and Analysis Portfolio Template
 
 - [Introduction](#introduction)
   - [.github](#github)
@@ -17,35 +17,31 @@
 - [Recommended VSCode Extension](#recommended-vscode-extension)
 
 ## Introduction
-This repository contains the Beer Factory project for the Advanced Software Architecture and Analysis course, Group 04. The implementation is in `src/`, the group report in `report/`, and the CI/CD and hand-in automation in `.github/`.
+This repository serves as a template for students of Advanced Software Engineering to structure their portfolio project.
 
-Below is the repository structure:
+Below is the detailed overview of the repository structure:
 
 <pre>
 .
 ├── .github/
-│   ├── smoke-test/
 │   └── workflows/
-│       ├── cicd.yml
+│       ├── ci-cd.yml
 │       └── handin.yml
 ├── .vscode/
 │   ├── settings.json
 │   └── tasks.json
-├── images/
-├── report/
+├── Report/
 │   ├── GroupTemplate/
 │   └── ReflectionsTemplate/
-├── src/
-│   ├── beer_factory/
-│   └── docs/
+├── Src/
 └── .gitignore
 </pre>
 
 ## .github
-This folder contains the GitHub Actions workflows for CI/CD and for generating the final submission artifacts.
+This folder contains template workflows designed for CI/CD processes and for generating the final submission artifacts.
 
 ### CI/CD Workflow
-The CI/CD workflow ([.github/workflows/cicd.yml](.github/workflows/cicd.yml)) builds, tests and deploys the beer factory in `src/beer_factory`. It runs six jobs:
+The CI/CD workflow ([.github/workflows/cicd.yml](.github/workflows/cicd.yml)) builds, tests and deploys the beer factory in `src/beer_factory`. It keeps the template's six jobs:
 
 ![cicdworkflow](images/cicdworkflow.png)
 
@@ -100,23 +96,27 @@ To run the smoke test on minikube, build and load the images as described in the
 - **Changing the smoke test's batch count:** edit `value` in [.github/smoke-test/kustomization.yaml](.github/smoke-test/kustomization.yaml).
 
 ### Hand in Workflow
-The hand-in workflow compiles the group report and packages it with the repository and the latest CI/CD build:
+The hand-in workflow includes some of the jobs from the CI/CD workflow and some additional ones:
 
-- **compile-report**: Compiles `report/GroupTemplate/main.tex` and uploads the result as the `GroupReport-pdf` artifact.
-- **upload-handin**: Downloads the latest successful `build-artifact` from the CI/CD workflow on `master`, combines it with the repository and the report, and uploads the hand-in ZIP. The report is included as `reportGroup04.pdf`.
+![Alt text](images/handinworkflow.png)
 
-Download the ZIP from **Actions → Handin workflow → the run → Artifacts**.
+- **Compile latex groupReport**: This job compiles the latex source files for the group report and upload the output as an artifact.
+- **Compile latex groupReport**: This job compiles the latex source files for the reflections document and upload the output as an artifact.
+- **Upload hand-in artifacts**: This job creates a zip file containing the Group Report, the Reflections Document, the source code, and any build artifacts. The zip can be downloaded by navigating to Repository > Actions > The completed hand-in workflow as shown in the image below.
+
+![Workflow Artifacts](images/artifacts.png)
 
 ### Report
-This directory contains the LaTeX sources for the group report (`GroupTemplate`) and the reflections document (`ReflectionsTemplate`). The hand-in workflow compiles the group report only.
+This directory contains the latex source files essential for the group report and the reflections document.
 
-The directory `latexUtils` contains scripts for compiling LaTeX locally using Docker. You do not need to change anything in these files, but you are welcome to do so if you want to.
+The directory latexUtils contains scripts for compiling LaTeX locally using docker, you do not need to change anything in these files, but you are welcome to do so if you want to.
 
 ### Src
-This folder contains all source code. Each component's Dockerfile lives in its own folder, `src/beer_factory/<component>/Dockerfile`, and is built with `src/beer_factory` as the build context.
+This folder is intended for organizing and storing all your source code. You decide on the structure but please keep everything source code related inside `./src`.
+Each component's Dockerfile lives in its own folder, `src/beer_factory/<component>/Dockerfile`, and is built with `src/beer_factory` as the build context. The template's example Dockerfile at the repository root has been removed; nothing uses it.
 
 ## Compiling Latex
-You can compile the LaTeX source files to PDF locally. Multiple options are available; choose the one you prefer.
+You can compile latex source files to PDF locally. Multiple options are available; choose the one you prefer.
 
 ### Option 1: LaTeX Workshop Extension + TeX Live
 For this option, you'll need the VSCode extension called LaTeX Workshop and the LaTeX Distribution named TeX Live.
@@ -159,9 +159,9 @@ This extension will trigger tasks defined in `.vscode/tasks.json` every time you
 The task will execute the `docker compose -f report/docker-compose-latex.yml run latex` command with a parameter, depending on the .tex file you are working on.
 
 ### Option 3: Overleaf
-You are free to import the LaTeX source files into Overleaf.
-- If you use this method, export the source files from Overleaf when you are done and place them in `report/GroupTemplate`.
-- The hand-in workflow compiles the group report from `report/GroupTemplate/main.tex`.
+You are free to import the latex source files into Overleaf.
+- If you use this method, you could export the source files from overleaf when done with the report and reflections document.
+- By placing the source files into their respective folders `repot/GroupTemplate` and `report/ReflectionsTemplate` you can still take advantage of the handin workflow when creating your final hand in artifact.
 
 ## Recommended VSCode Extension
 
@@ -172,3 +172,4 @@ You are free to import the LaTeX source files into Overleaf.
 - Overview of workflow runs directly from VSCode
 
 ![Alt text](images/githubactions.png)
+

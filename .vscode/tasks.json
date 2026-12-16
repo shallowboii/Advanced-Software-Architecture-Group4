@@ -4,22 +4,22 @@
     {
       "label": "Run Docker Compose for LaTeX GroupReport",
       "type": "shell",
-      "command": "docker compose -f report/docker-compose-latex.yml run latex groupreport",
+      "command": "./report/latexUtils/GroupReport-windows.bat",
       "problemMatcher": [],
       "group": {
         "kind": "build",
         "isDefault": true
-      }
+      },
     },
     {
       "label": "Run Docker Compose for LaTeX Reflections",
       "type": "shell",
-      "command": "docker compose -f report/docker-compose-latex.yml run latex reflection",
+      "command": "./report/latexUtils/Reflections-windows.bat",
       "problemMatcher": [],
       "group": {
         "kind": "build",
         "isDefault": true
-      }
+      },
     }
   ]
 }
