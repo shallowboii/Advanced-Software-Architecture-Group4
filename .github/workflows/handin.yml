@@ -43,7 +43,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends latexmk texlive-latex-extra \
-            texlive-science texlive-fonts-recommended texlive-bibtex-extra
+            texlive-science texlive-fonts-recommended texlive-bibtex-extra \
+            texlive-publishers   # IEEEtran.bst, the bibliography style the report uses
       # latexmk runs pdfLaTeX (Overleaf's default compiler) and BibTeX as often
       # as needed, so references and citations are resolved. -norc ignores any
       # latexmkrc file in the folder; LaTeX may not run shell commands.
