@@ -11,14 +11,20 @@
 \usepackage{rotating}
 \usepackage{mdframed}
 \usepackage{hyperref}
+\usepackage{tabularx}
 \usepackage{tikz}
 \usepackage{makecell}
 \usepackage{tcolorbox}
 \usepackage{amsthm}
+\usepackage{float}
+\usepackage{svg}
 %\usepackage[english]{babel}
 \usepackage{pifont} % checkmarks
 %\theoremstyle{definition}
 %\newtheorem{definition}{Definition}[section]
+\usepackage{todonotes}
+\usepackage{booktabs,array}
+
 
 
 \usepackage{listings}
@@ -59,20 +65,20 @@
 %  \gdef\mycopyrightnotice{}% just in case
 %}
       
-\title{Group Report Template\\
+\title{Industry 4.0 brewery\\
 }
 
 \author{
     \IEEEauthorblockN{
-        Student 1\IEEEauthorrefmark{1},
-        Student 2\IEEEauthorrefmark{1},
-        Student 3\IEEEauthorrefmark{1},
-        Student 4\IEEEauthorrefmark{1},
-        Student 5\IEEEauthorrefmark{1},
+        Jedrzej Tomasz Miga\IEEEauthorrefmark{1},
+        Katrín Viktoría Hjartardóttir\IEEEauthorrefmark{1},
+        Márton Szőllős\IEEEauthorrefmark{1},
+        Nicola Picarella\IEEEauthorrefmark{1},
+        Vera Kirk Jeppesen\IEEEauthorrefmark{1},
     }
     \IEEEauthorblockA{
         University of Southern Denmark, SDU Software Engineering, Odense, Denmark \\
-        Email: \IEEEauthorrefmark{1} \textnormal{\{student1,student2,student3,student4,student5\}}@mmmi.sdu.dk
+        Email: \IEEEauthorrefmark{1} \textnormal{\{jemig24,kahja26,maszu26,nipic26,vejep26\}}@student.sdu.dk
     }
 }
 
@@ -106,133 +112,683 @@
 
 \maketitle
 \IEEEpubidadjcol
-\begin{abstract}
+\begin{abstract} \newline
 %%%%%%%%%%%%%%%%%% Max 970 signs without space %%%%%%%%%%%%%%%%%%
-% Intro
+Introduction: In every brewery, fermentation takes most of the production time. Keeping fermentation tanks busy requires software that controls production at runtime, as in Industry 4.0. In that case, the software architecture shapes factory performance.
 
-% Gab
-    
-% Aim 
+Gap: Existing brewery scheduling approaches plan production in advance, and to our knowledge, runtime bottleneck-based rules have not been tested on a brewery line.
 
-% Method
+Aim: This paper aims to create a software architecture that maximizes performance and tank utilization of an Industry 4.0 brewery.
 
-% Results 
+Method: A central scheduler controls the machines over Kafka and monitors them with MQTT heartbeats. Communication was verified in UPPAAL, and two schedulers were compared on a simulated prototype: The Greedy scheduler starts a batch when a tank is free while the Star scheduler starts a batch when a tank will be free on arrival. 
 
-\end{abstract}
+Results: Star was faster and matched the expected time for 24, 50 and 100 batches. It kept tank utilization above the 70\% mark for 24 and 100 batches, and just below it for 50 batches. Gains were largest when the batch count was a multiple of the number of tanks. \\
+\end{abstract} 
 
 \begin{IEEEkeywords}
-Keyword1, Keyword2, Keyword3, Keyword4, Keyword5
+Industry 4.0, Software architecture, Brewery scheduling, Formal verification, Timed automata, Quality attributes, Architectural prototyping 
 \end{IEEEkeywords}
 
 \section{Introduction and Motivation}
-%Introduction and motivate the problem
+\label{sec:introduction}
 
-The structure of the paper is as follows. 
-Section \ref{sec:problem} outlines the research question and the research approach. 
-%to analyze the research question and evaluate our results.
-Section \ref{sec:related_work} describes similar work in the field and how our contribution fits the field.
-Section \ref{sec:use_case} presents a production reconfiguration use case.
-The use case serves as input to specify a reconfigurability QA requirement in Section \ref{sec:qas}.
-Section \ref{sec:middleware_architecture} introduces the proposed reconfigurable middleware software architecture design.
-Section \ref{sec:evaluation} evaluates the proposed middleware on realistic equipment in the I4.0 lab and analyzes the results against the stated QA requirement.   
+In an Industry 4.0 production system, the machines are connected to software that follows their state and makes decisions while production is running. The software is then a component of the production line. The system has a crucial role in the production, and therefore its architecture has a direct influence on the production line.
 
+A brewery is an example of such a production system. A batch of beer is created by following production steps (Table \ref{tab:production-steps}), where five of them take one or two hours each, while one, fermentation and maturation, takes 14 days, which is 336 of the 344 hours a batch needs. This step can be identified as the bottleneck of the factory, and an hour in which a fermentation tank stands empty is an hour lost for the whole system \cite{Rahman1998}. To combat this, we can decide when a new batch is started in a smarter way, to make sure that an empty tank will not have to wait for a new batch. 
+
+This decision has to be made while the factory is running, and that makes it an architectural problem. In order to make a decision, the scheduler needs the current state of every machine and every tank, failures have to be detected, and an operator has to be able to stop a machine within a second. A central scheduler has the advantage of having a complete view of the line, but it is also a single point that the rest of the system depends on \cite{Leitao2009}.
+
+In this paper, we design and prototype such a system for a medium-sized brewery. Sections \ref{sec:problem} to \ref{sec:qas} state the problem, the related work, the use cases and the quality attribute requirements. Section \ref{sec:design_and_analysis_modelling} describes the architecture and its technology choices. Section \ref{sec:formal_v_and_v} verifies the communication between the scheduler and the machines in UPPAAL \cite{UPPAAL}. Section \ref{sec:evaluation} compares two schedulers on the running prototype: a Greedy scheduler that starts a batch as soon as a tank is free, and a Star scheduler that starts it when a tank will be free by the time the batch reaches it. The Star scheduler is faster at every batch size and achieves higher tank utilization. Section \ref{sec:conclusion} concludes.
 \section{Problem and Approach}
 
 \label{sec:problem}
 \emph{Problem.}
+Our project focuses on the creation of a production line for a medium-sized beer factory.
+We decided to build the whole system from scratch, thus making this a ``greenfield" development project, as opposed to a ``brownfield" one.
 
-\emph{Research questions:}
+The terms ``brownfield" and ``greenfield" come from land development: greenfield refers to undeveloped land, whereas brownfield refers to previously used land \cite{BrownGreenField}.
+This dichotomy has since been ported to different fields, as well as Software Development, where greenfield refers to a project without constraints coming from pre-existing architecture or decisions \cite{BrownGreenFieldSoftware}.
+\\
+\\
+Our project aims to answer the following \emph{research questions:}
 \begin{enumerate}
-    \item  
-    \item 
+    \item How can the performance in an Industry 4.0 beer factory be evaluated and maximized?
+    \item How can the efficiency of an Industry 4.0 beer factory be measured and utilization increased?
 \end{enumerate}
 
 \emph{Approach.}
 The following steps are taken to answer this paper's research questions: 
 \begin{enumerate}
-    \item 
+    \item Researching other Industry 4.0 systems and beer factories
+    \item Making use cases and quality attribute scenarios for our system
+    \item Designing an Industry 4.0 beer factory system
+    \item Verifying and validating the production line, especially communication between the scheduler and machines
+    \item Setting up an experiment and testing different schedulers, to get an understanding of production time and machine utilization. This will be used to get better performance and efficiency
+    \item Concluding on the gained knowledge, from research, design and experimentation.
 \end{enumerate}
 
 
 \section{Related work}
 \label{sec:related_work}
-This Section addresses existing contributions by examining xxx in the I4.0 domain. 
-In total, x papers are investigated. 
+Scheduling beer production may be challenging due to the beer staying in the fermentation tanks for a significant amount of time, relative to other steps in the production process, usually between 3 and 41 days depending on the beer \cite{Baldo2014, Georgiadis2021}. Existing papers attempt to solve this problem using different methods, such as computing a production plan for the future \cite{Baldo2014, Georgiadis2021, Mickein2022}, or running a simulation of a real brewery to create and compare schedules  \cite{Zuluaga2012}. In these solutions, the plan is made in advance, and the decisions are not made in real time while the production is running.
 
-In \cite{Wan2019Reconfigurable}, experiences are elaborated on a three-layer architecture of a reconfigurable smart factory for drug packing in healthcare I4.0. 
+ A different approach would be to apply a fixed rule at runtime. Many such rules exist and are usually compared by simulation in \cite{Panwalkar1977}.  The theory of constraints tells us that the rules should watch the bottleneck, the slowest step, because an hour lost there is an hour lost for the whole system     \cite{Rahman1998}. Glassey and Resende \cite{Glassey1988} proposed a rule called ``starvation avoidance", which is about starting new work early enough so that the step that is a bottleneck does not need to wait for other parts of the system. A later study confirms that rules built around the bottleneck work best when the bottleneck is strong \cite{Thurer2017}. This is definitely the case for the fermentation step in a beer production line.
 
-The paper \cite{Yazen2010Ontology} proposes an ontology agent-based architecture for inferring  new configurations to adapt to changes in manufacturing requirements and/or environment.
-
-In \cite{Leitao2016Specification,Angione2017Integration} an architecture for a reconfigurable production system is specified.
-Two objectives for reconfiguration and how they can be reached are described.
-
-Several papers \cite{Koren1999Reconfigurable,Koren2010Design,Bortolini2018Reconfigurable} describe reconfigurable manufacturing systems that are cost-effective and responsive to market changes.
-
-All contributions provide valuable knowledge about reconfiguration but lack a study of the software architecture perspective that specifies a quantifiable reconfigurability architectural requirement, a software architecture that adopts the architectural requirements, and evaluates the architectural requirement. 
-
+To our knowledge, such rules have not been tested on a beer brewery line. We compare two rules in a simulated environment, with a Greedy scheduler that starts a batch when a tank is free, and a Star scheduler that follows the starvation avoidance idea and starts a new batch when a tank will be free by the time the batch reaches it. The rule also shapes the architecture: it needs the state of every machine and tank, so the scheduler receives the information needed to make the decisions. A central decision-making component gives better optimization but weaker tolerance to faults \cite{Leitao2009}. We accept this and add heartbeat monitoring to detect failed machines.
 
 \section{Use Case}
 \label{sec:use_case}
-This Section introduces the use cases.
+The Beer Production System's functionality is relatively simple; the main stories are shown in the Use Case Diagram in Figure~\ref{fig:use_case_diagram}.
+\begin{figure}
+    \centering
+        \includegraphics[width=1\linewidth]{images/useCaseDiagram.png}
+    \caption{Use Case Diagram}
+    \label{fig:use_case_diagram}
+\end{figure}
+
+An Operator can take any of those actions using the system's dashboard, and they encapsulate the essentials of such a production factory.\\
+Each of those stories is described in the table in Figure~\ref{fig:use_case_table}.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=1.0\linewidth]{images/useCases.png}
+    \caption{Use Case Table}
+    \label{fig:use_case_table}
+\end{figure}
 
 \section{Quality Attribute Scenario}
 \label{sec:qas}
-This Section introduces the specified x QASes.
-The QASes are developed based on the use case.
-
 % Description of the overall architecture designs
 % Argue for tactics used to archieve the QASes
 % Discuss the trade-offs
+%This Section introduces the specified x QASes. The QASes are developed based on the use case.
+
+The identified use cases were used to specify the quality attribute requirements (QAR). From seven quality attribute categories, ten requirements were formed, each derived from at least one use case. These QAs and QARs can be found in Table \ref{tab:qa-requirements}. 
+
+Performance, Integrability, Availability and Safety are standard quality attributes treated in Bass et al. \cite{bass2022}. Efficiency combines Energy Efficiency from the book with the characteristics from Performance Efficiency of the ISO/IEC 25010:2023 standard \cite{iso25010}. The term efficiency is used throughout the report. Maintainability is taken from the ISO/IEC 25010:2023 since it fits our requirements well. Manageability is not part of the quality attributes treated in \cite{bass2022}, nor in the ISO/IEC 25010:2023 standard. However, Bass et al. note that ``no list will ever be complete" and that some writers speak of manageability, which ``expresses how easy it is for system administrators to manage the application" \cite[p.~213]{bass2022}.
+
+The acceptance values in Table \ref{tab:qa-requirements} were chosen as follows. The $\pm$5\% production time margin (QAR-1) was set because of the Predetermined Motion Time Systems (PMTS) standard \cite{imd2026pmts}. The 70\% tank utilization (QAR-2) was set because a rate above 70\% typically indicates smooth operation \cite{netsuite2026}. The 15-second heartbeat silence (QAR-5), 5-second flushing margin (QAR-6) and 1-second emergency stop margin (QAR-8) were chosen by the project group as targets for this first version. The 1-second status updates (QAR-9) follow industry guidance from SCADA HMI design, which recommends that graphic displays update within 1 second under normal load \cite{imd2026}.
+
+%Explain all numbers, cite the references.
+
+\begin{table*}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\caption{Quality attributes and requirements}\label{tab:qa-requirements}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.11\textwidth} >{\raggedright\arraybackslash}p{0.10\textwidth} >{\raggedright\arraybackslash}p{0.06\textwidth} >{\raggedright\arraybackslash}p{0.305\textwidth} >{\raggedright\arraybackslash}p{0.305\textwidth} >{\raggedright\arraybackslash}p{0.06\textwidth}@{}}
+\toprule
+\textbf{Quality attribute} & \textbf{Refinement} & \textbf{Req.\ ID} & \textbf{Requirement} & \textbf{Requirement acceptance} & \textbf{Use case} \\
+\midrule
+Performance QA-1 & Production time accuracy & QAR-1 & Under normal operation, the production time of the run must not differ by more than $\pm$5\% from its expected production time*. & In 15 trial runs of $n$ batches, the difference between expected and actual production time must not exceed $\pm$5\%. & BPS-5 \\
+\midrule
+Efficiency QA-2 & Tank utilization & QAR-2 & Under normal operation, the system shall have minimum 70\% tank usage. & For 100 batches the tank usage shall be at least 70\% for the whole run. & BPS-5 \\
+\midrule
+Integrability QA-3 & Machine adding & QAR-3 & Adding a new machine of an already supported type shall require no changes to the scheduler, other controllers or any code. & One new machine is integrated with zero code changes. & BPS-6 \\
+\midrule
+Availability QA-4 & Fault-free operation & QAR-4 & Under normal operation, the system shall complete every batch (all six steps) with no unplanned stop caused by the software. & In a trial run with 10 simulated batches, no software-caused stops occur. & BPS-3, BPS-4, BPS-5, BPS-6 \\
+\cmidrule(l){2-6}
+& Fault detection & QAR-5 & During production when a machine stops sending heartbeat, the system shall detect it within 15 seconds. & In 10 trial runs, a machine controller is killed and shown as ``down'' on the user interface in $\leq$ 15\,seconds every time. & BPS-1 \\
+\cmidrule(l){2-6}
+ & Fault recovery & QAR-6 & When a machine fails during production, the batch from that machine shall be flushed when it comes back to life. & In 10 trial runs, a machine controller is killed, and the batch is flushed within 5 seconds after it comes back to life. & BPS-3 \\
+\cmidrule(l){2-6}
+ & Planned maintenance & QAR-7 & When one controller is stopped for maintenance, other machines in the production line shall continue processing their current batches without errors. & With one controller stopped for 1 hour maintenance, the other controllers keep running without errors. & BPS-4 \\
+\midrule
+Safety QA-5 & Emergency stop & QAR-8 & Under normal operation, an emergency stop shall bring the affected machine to a safe state within 1 second. & In 20 trials, an operator makes an emergency stop on the interface, and the safe state of the machine is reached within 1 second every time. & BPS-4 \\
+\midrule
+Manageability QA-6 & Machine monitoring & QAR-9 & Under normal operation, an operator shall be able to see machines' current status (Starting, Working, Idle, Quarantined, Stopped) on the interface. & In a trial run of 10 batches, 100\% of status changes are shown on the interface within 1 second. & BPS-1 \\
+\midrule
+Maintainability QA-7 & Batch history & QAR-10 & Under normal operation, the operator shall be able to retrieve the command log and status messages for finished batches (which machines and which tanks were used, with timestamps). & In a trial run of 10 batches, the log contains all machine messages with machineID and timestamps for every batch. & BPS-2 \\
+\bottomrule
+\end{tabular}
+
+\vspace{6pt}
+\begin{minipage}{\textwidth}
+\footnotesize
+*Expected production time: $F \times \lceil n/T \rceil + C \times (n - T \times (\lceil n/T \rceil - 1)) + L$ \\        
+$n$ = batches, $T$ = tanks, $F = 336$ (fermentation duration), $C = 2$ (batch spacing duration - slowest brewhouse step before fermentation), $L = 6$ (brewhouse lead time before fermentation).
+\end{minipage}
+\end{table*}
+
+Performance and efficiency were chosen as the main attributes for this first version of the factory since they address the biggest problem of our production, the fermentation bottleneck. They are further described with quality attribute scenarios in Table \ref{tab:qa-scenarios}. 
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Quality attribute scenarios}\label{tab:qa-scenarios}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.23\columnwidth}
+                >{\raggedright\arraybackslash}p{0.35\columnwidth}
+                >{\raggedright\arraybackslash}p{0.35\columnwidth}@{}}
+\toprule
+ & \textbf{Performance} & \textbf{Efficiency} \\
+\midrule
+\textbf{Source}      & Supervisor request & Supervisor request \\
+\addlinespace
+\textbf{Stimulus}    & $n$ beer batches are scheduled for production 15 times & 100 beer batches are scheduled for production \\
+\addlinespace
+\textbf{Artifact}    & Production scheduling and production line & Production scheduling and production line \\
+\addlinespace
+\textbf{Environment} & Normal operation & Normal operation \\
+\addlinespace
+\textbf{Response}    & All batches are produced & All batches are produced \\
+\addlinespace
+\textbf{Response measure} & The maximum time difference between expected and actual production time of each batch is $\pm$5\% (expected time is defined in Table~\ref{tab:qa-requirements}). & The minimum fermentation tank usage is 70\% for the whole run. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+To achieve these QA scenarios, well-known architectural tactics from \cite{bass2022} were used. These tactics are described below.\\
+\subsubsection*{Control resource demand} \hfill\\
+\textbf{Bound execution times:} Each machine has a fixed execution time in this first version of the system. These fixed times make the plan and formula predictable, making it possible to achieve QAR-1. This is an assumption of the simulation, simplifying the functionality of the machines. The risk of using this tactic is medium since real machines vary and the formula might therefore be different.\\
+\textbf{Manage work requests:} A scheduler releases batches into production when it predicts that a tank will be available in time. That keeps the batches from having to wait for a free tank after whirlpooling (QAR-1) and keeps the tanks as full as possible (QAR-2). The risk of this is high, since admission relies on prediction. An unexpected occurrence would affect both quality attributes. 
+\subsubsection*{Manage resources} \hfill\\
+\textbf{Schedule resources:} A scheduler assigns batches to machines using a FIFO scheduling policy, and each batch gets the first free tank (together with the admission rule from the previous tactic). This keeps the actual production time as close to the expected production time as possible (QAR-1) and with these rules, each tank is started as soon as it is free, therefore maximizing utilization (QAR-2). Using this tactic is of high risk as the central scheduler is a single point of failure, and a wrong strategy would break both quality attributes.\\
+\textbf{Introduce concurrency:} Using 24 tanks in parallel for the fermentation and maturation step, since that is the most time-consuming step of production. With a single tank, the rest of the production line would sit idle for almost the whole cycle. This makes the expected production time in QAR-1 shorter. A trade-off is that more tanks result in lower utilization per tank
+(QAR-2). The risk of this is medium, since there is a trade-off between quality attributes. 
+\subsubsection*{Monitor resources} \hfill\\
+\textbf{Metering:} Keeping track of which tanks (and machines) are in use and idle at which time. Each machine sends a message to the scheduler both when it starts running and when it finishes. This information is used by the scheduler to check whether a tank is available at this moment, to be able to plan the next batch (QAR-1 and QAR-2). The risk is low. \\
+\textbf{Static classification:} Known step durations are used to predict when a tank will be free, which lets the batch start brewing 6 hours before a tank is available, so that it is ready just in time (QAR-1 and QAR-2). The risk is low for this tactic as well. 
+
+During the selection of tactics, two trade-offs were identified. First, having a single central scheduler that provides a consistent schedule supports both QAR-1 and QAR-2, however, it introduces a single point of failure which hurts availability and can cause harm if the wrong scheduling policy is chosen. Second, the number of fermentation tanks is a trade-off between QAR-1 and QAR-2. Increasing the number of tanks shortens production time, but results in lower utilization per tank. Additionally, this increases utilization of other machines, although that is out of scope for QAR-2 which concerns tank utilization only. In this case, tank utilization is only important when combined with short production time and for that reason a middle ground was chosen for the number of tanks.
 
 \section{Design and Analysis Modelling}
 \label{sec:design_and_analysis_modelling}
-Design and analysis modelling.
+
+\subsection*{Architectural prototyping}
+
+\subsubsection*{Functional requirements}
+
+Functional requirements describe what the system should do and were, like the quality attribute requirements derived from the use cases. Since the quality attributes drive the architecture, functional requirements will not be discussed in detail. However, they still serve as responsibilities that the architecture must support. The requirements that were implemented are listed in Table \ref{tab:functional-requirements} while the ones that were not implemented can be found in Table \ref{tab:functional-requirements-2}. The links from both functional and quality attribute requirements to the features of the system are shown in Figure~\ref{fig:requirement-linking}.\\
+
+
+\begin{table*}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Functional requirements}\label{tab:functional-requirements}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.05\textwidth}
+                >{\raggedright\arraybackslash}p{0.13\textwidth}
+                >{\raggedright\arraybackslash}p{0.35\textwidth}
+                >{\raggedright\arraybackslash}p{0.315\textwidth}
+                >{\centering\arraybackslash}p{0.07\textwidth}@{}}
+\toprule
+\textbf{ID} & \textbf{Name} & \textbf{Requirement} & \textbf{Acceptance} & \textbf{Priority (MoSCoW)} \\
+\midrule
+FR-1 & Production scheduling &
+The system shall run the production steps in the order of mashing, lautering, boiling, whirlpooling, fermentation and maturation, and filtering, and shall start each step only after the previous step has reported completion. &
+The batch log shows that no step started before its predecessor reported ``done''. & M \\
+\midrule
+FR-2 & Machine functionality &
+Each machine shall turn its assigned batch into the output defined in Table~\ref{tab:production-steps}. &
+For each step of the process, the machine reports done and the output count for that step's output from Table~\ref{tab:production-steps} increases by one. & M \\
+\midrule
+FR-3 & Machine execution time &
+Each machine shall finish its processing after the duration defined for that step in Table~\ref{tab:production-steps}. &
+The batch log shows that end time $-$ start time $=$ defined duration, measured in whole simulated hours. & M \\
+\midrule
+FR-4 & Machine shutdown &
+The supervisor shall be able to stop any single machine on the supervisor interface. &
+Each stop click on the interface puts the affected machine into a safe state; the machine is stopped and does not keep on processing a batch until it is resumed. & S \\
+\midrule
+FR-5 & Automatic machine flushing &
+The system shall flush a batch from any machine that has been registered as ``down'' (has missed 2 consecutive heartbeats). &
+A batch from a machine that is marked ``down'' is flushed when the machine comes back to life, before it is used again. & S \\
+\midrule
+FR-6 & Batch log &
+The system shall log, for every batch, the start and end time of each step. &
+After a batch, the log contains these entries for each step. & S \\
+\midrule
+FR-7 & Inventory monitoring &
+The system shall show the number of finished batches. &
+The finished batches count is visible on the supervisor interface. & C \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsubsection*{Message buses/Middleware}  \hfill\\
+In this section we justify our decisions and explain the technologies and protocols related to message buses. \\
+ We have considered MQTT, AMQP and CoAP as a messaging protocols. Both MQTT and CoAP are mostly used in IOT and resource scarce environments \cite{naik2017choice}. The differences lie in their transport protocol; MQTT uses TDP meanwhile CoAP uses UDP \cite{naik2017choice}. Noteworthy difference is that MQTT uses publish/subscribe messaging protocol and Client/Broker as architecture meanwhile CoAP supports request/response and resource/observe with Client/Server architecture \cite{naik2017choice}.
+AMQP is similar to MQTT, both uses the same TDP as their transport protocol with the same Client/Broker architecture \cite{naik2017choice}. The differences are mainly that AMQP was designed for reliability and interoperability. AMQP has a bit more resource requirement and message overhead over MQTT \cite{naik2017choice}.\\
+We have considered Mosquitto, HiveMQ, ActiveMQ Artemis and RabbitMQ as brokers. ActiveMQ and HiveMQ both are written in Java \cite{paul2026benchmarkingmessagebrokersiot}. ActiveMQ supports more protocols such as MQTT, AMQP, where HiveMQ only supports MQTT \cite{paul2026benchmarkingmessagebrokersiot}. HiveMQ has one of the highest small message latency, however it is one of the best scaling brokers \cite{paul2026benchmarkingmessagebrokersiot}. Mosquitto was written in C, it supports MQTT \cite{paul2026benchmarkingmessagebrokersiot} . It is one of the best broker for the most resource-constrained hardware, however because it uses single threaded event loop, that can cap its throughput significantly \cite{paul2026benchmarkingmessagebrokersiot}. RabbitMQ originally was developed for AMQP, however over the years it started to support more protocols, initially with multiple drawbacks. Now it has one of the lowest latencies at QoS-1 over MQTT \cite{paul2026benchmarkingmessagebrokersiot}. The remaining drawback is that it does not support MQTT with  QoS-2 \cite{rabbitmq}\\
+Kafka is a distributed event streaming platform \cite{kafkaintro}. Messages are stored in a durable log and can be replayed. It was designed to handle high throughput \cite{dobbelaere2017kafka}. This resulted in a highly scalable publish-subscribe messaging system with a distributed commit log system \cite{dobbelaere2017kafka}.\\
+\textbf{Conclusion:} Based on the benchmark by Paul et al.~\cite{paul2026benchmarkingmessagebrokersiot}, we chose RabbitMQ as the broker for our brewery system. The main reason is interoperability: RabbitMQ supports multiple protocols, including AMQP and MQTT~\cite{paul2026benchmarkingmessagebrokersiot, rabbitmq}, so our system is not locked into a single protocol as it grows. It also had relatively low latency: over MQTT it reached around 0.4\,ms median latency for small messages, and at QoS~1 and~2 it had among the lowest median latencies of all tested brokers (1.65--2.1\,ms), because it handles acknowledgments asynchronously~\cite{paul2026benchmarkingmessagebrokersiot}.\\
+Our machines send heartbeat messages over MQTT with QoS~1 (at-least-once delivery). Losing a heartbeat could make the system wrongly mark a working machine as quarantined and raise a false alarm, so message loss is not acceptable. In the paper's network-failure experiment, QoS~0 lost around 6.5\,\% of messages, while QoS~1 lost none, provided persistent sessions and stable client IDs are used~\cite{paul2026benchmarkingmessagebrokersiot}. QoS~1 can deliver duplicates, but this is harmless for heartbeats, as receiving the same alive message twice does not change the machine's state. We did not choose QoS~2, as its extra handshake adds overhead without a benefit for our use case.
+
+The trade-off is resource usage: RabbitMQ needs considerably more memory than lightweight native brokers such as Mosquitto, and it performed weaker on the most constrained hardware configuration ~\cite{paul2026benchmarkingmessagebrokersiot}. In a real brewery deployment, the broker could run on resource-constrained hardware, where a lighter broker such as Mosquitto might be the better choice. In our project, the system is simulated on a standard computer, where these resource limits do not apply, so we prioritised interoperability and reliable delivery over a minimal footprint.
+
+We use Kafka for scheduler commands and machine replies, mainly because it scales well. As the brewery grows it will add machines, so the scheduler will send and receive more messages. Each machine type has its own topic, and each message uses the machine's ID as its key. Adding a machine means scaling up its type, without creating new topics. Meanwhile RabbitMQ (AMQP) would give lower, more predictable latency \cite{paul2026benchmarkingmessagebrokersiot}, and we already run it for MQTT heartbeats. Kafka's downsides are no consumer tracking and heavier operation \cite{dobbelaere2017kafka}.\\
+
+
+
+\subsubsection*{Containerization} \hfill \\
+We chose Kubernetes as the containerization and orchestration layer for our industry, as it provides great community support and robust features for large-scale deployments, such as self-healing and rolling updates, which are vital for our study case; Docker Swarm was considered as an alternative, however while it provides an easier installation process, Kubernetes appears to be superior in performance \cite{AComparativeStudyKubernetes} \cite{DockerSwarmAndKubernetes}.
+
+Every component in our factory will be containerized, as they facilitate the deployment of highly-available systems, while also reducing coupling with the underlying hardware \cite{ContainerizationTechnologies}; these components are: Mock Machines, RabbitMQ, Kafka Broker, Frontend, Backend, Redis and PostgreSQL. \\
+\begin{comment}
+\begin{itemize}
+    \item Mock Machines
+    \item RabbitMQ
+    \item Kafka Broker
+    \item Frontend
+    \item Backend
+    \item Redis
+    \item PostgreSQL
+\end{itemize}
+\end{comment}
+
+
+Kubernetes also comes with a variety of different distributions, such as k8s, k3s, MicroK8s and k0s; the distribution to choose depends mainly on two factors:
+- the type of workload to be done on the cluster
+- the size of the nodes within the cluster.
+K3s and MicroK8s are ideal with constant computational loads, whereas k0s and k8s can manage high computational spikes more efficiently but require machines with higher memory and cpu capabilities \cite{KubernetesInEdge}.
+
+An additional distribution, however, has been left out of the previous comparison: minikube allows users to easily run their cluster-dependent projects on a local, single-pc cluster; while not being production-ready, minikube proves to be very useful for testing work locally \cite{SelfHostedKubernetes} .
+
+We decided to use k3s and minikube as Kubernetes distributions for our project:
+\begin{itemize}
+    \item \textbf{k3s} will be used in our production environment, as our containers have a constant workload shared on small, IoT-like machines, which fits k3s' use case perfectly
+    \item \textbf{minikube} will be used as a testing distribution to run our project on our computers without having to create a full-fledged Kubernetes cluster
+\end{itemize}
+
+\subsubsection*{Programming languages} \hfill\\
+To meet the requirements for the different parts of the system a few different programming languages will be used. They serve different purposes and have different strengths, which are useful for specific areas of the system.\\
+For the machines C is used, because it has low energy and memory usage. They might be limited in the amount of storage and energy they have, so they might get overloaded if the usage is to high. With using C you also get direct hardware access, which makes it possible to interact directly with sensors and machine parts.\\ 
+For production scheduling, Java is used, as it is important that it is reliable and flexible. Java is a reliable language with robust libraries and has the capability of processing data. It is also able to have a modular design, so each functionality can be a module leading to a strong structure. This also makes it scalable, as more modules can be added if needed. \\
+For machine and inventory monitoring, Java was also used. This was also because of the robust libraries, meaning integration with Redis using Jedis was easy. Furthermore, it made communication with the scheduler easy and reliable, which is especially important for the machine monitoring with heartbeats.
+
+%-----------------------------------------------------------
+\subsubsection*{Databases} \hfill\\
+When identifying where to store data for this production system, it was found that the data can be split into two categories with different requirements. Production-critical data that must always be correct is kept in a relational database, whereas runtime data that changes rapidly and must be fast to write is kept in an in-memory database. \\
+PostgreSQL was chosen for the inventory, to keep track of the number of batches of each product waiting between steps (wort, sweet wort, etc.). It is important that this information is correct so that the scheduler never starts a machine that does not have a batch, as that would result in wasted time and lower machine utilization. PostgreSQL guarantees this through ACID transactions \cite{pgabout}.
+Using PostgreSQL, withdrawing a batch is performed as a single atomic, conditional update, so no two machines can ever consume the same batch. Additionally, a CHECK constraint ensures that stock never becomes negative. The inventory will remain correct after a crash or failover, since committed changes are durable and synchronously replicated \cite{pgdocs}. \\
+For the production monitoring and machine management, Redis was chosen to keep track of heartbeats, machine status, batch location and information on quarantined and stopped machines.
+A recovery state is persisted using Redis' append-only file (AOF) so that it survives a scheduler restart and it is written before the scheduler reacts to a failure. Redis' sub-millisecond latency ensures that this write does not delay fault handling\cite{redis}.
+This data is small, changes often and is overwritten, so it does not need to be kept as history.
+This could be stored in PostgreSQL, but it would add frequent, disposable writes to the synchronously replicated inventory database. In this project Redis is deployed as a single instance, so its state survives a restart but not the loss of the Redis node. Adding replication would be a natural next step.
+
+
+\begin{comment}
+    \textbf{PostgreSQL} is an object-relational database management system that uses the SQL language. It is known for its reliability, data integrity and strong feature set. PostgreSQL is also highly extensible, allowing users to define their own data types and build custom functions, along with including many extensions that provide additional functionality. (https://www.postgresql.org/about/)
+Since our data is relational with beer types, machine runs, batches and so on, a relational database with foreign keys and joins fits well. Supervisor queries on batches and machine runs will be easily configured and changed. \\
+\textbf{Redis} is an in-memory, NoSQL key/value data structure store that is most popular for its combination of speed, flexibility and rich feature set. It is widely used as an application cache or quick-response database, quickly accessing data by keeping it in memory. Because of its in memory storage, Redis achieves extremely low latency. A typical read or write operation is completed in under one millisecond, making it one of the fastest databases available. \\
+%(https://www.ibm.com/think/topics/redis) (https://github.com/redis/redis#what-is-redis)\\
+
+\textbf{Supply Chain} \\
+Inventory monitoring: PostgreSQL \\
+Justification: When scheduling a production, it is important that the data collected from the inventory is correct. With correct inventory data we can ensure that a production can only be scheduled if all ingredients needed exist, making sure that no beer gets discarded midway through production. This correlates directly with our quality attribute on efficiency where the goal is to minimize waste.\\
+\textbf{Production scheduling}
+\begin{itemize}
+    \item Batches and beer recipes: PostgreSQL
+    \item Ongoing step of production: Redis
+\end{itemize}
+Justification PostgreSQL:
+When deciding on how to store recipes in a database, versioning and modifiability are important aspects to look into. PostgreSQL is able to keep the recipes, recipe steps and ingredients in different tables joined by foreign keys. When a new recipe is added or an already existing one is updated a new line is simply added for a new version, making this part of the system easily modifiable. The trade-off is however that one recipe takes several joins to load in full. Batches and machine runs can as well be kept in different tables, joined by foreign keys and each batch can be tied to the correct recipe version. This makes supervisor queries fast at our size of production but for heavy historical reporting over years of data we will need good indexes or partitioning.
+
+\textbf{Production Monitoring} \\
+Beer monitoring: PostgreSQL\\
+Justification:
+PostgreSQL is used for beer monitoring because the data must be written correctly so that the inventory stays up to date. ACID transactions make sure that the finish method, final sensor values and end time are all written together or not at all. If anything fails midway, the transaction rolls back. The quality attribute affected here is correctness.
+\end{comment}
+%---------------------------------------------------------
+
+\subsubsection{Feature level}
+Our feature model consists of 5 top-level features. Supply chain (mandatory) includes inventory monitoring: Postgres's inventory table tracks finished outputs. Production scheduling offers two alternative approaches, only one can be selected during a run. Production line is mandatory, with six steps. Each step gets the commands from the scheduler over Kafka topics. The machines then execute the commands and send heartbeats over MQTT. Machine management covers add/remove machines, flush recovery and operator STOP/Resume. The first two require machine monitoring via heartbeats, because a new machine gets work only after its first heartbeat. If two heartbeats are missed the machine will be quarantined and after joining again, a FLUSH command is sent to clean out the machine. Production monitoring combines heartbeat-based machine monitoring with an optional operator dashboard, reading the backend API. The ``requires" edges show the core dependency: recovery, scaling and the dashboard all rely on the heartbeat stream.
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=1\linewidth]{images/featurelevel.png}
+    \caption{Feature Level Architecture }
+    \label{fig:FeatureLevel}
+\end{figure}
+\subsubsection{Analysis level}
+To refine the features from the the feature level diagram we made a diagram showing the analysis architecture. This specifies what the functionalities of the system must be, to realize the features. This can be seen in Figure~\ref{fig:FAA}.
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\linewidth]{images/FAA.png}
+    \caption{Feature Analysis Architecture (FAA)}
+    \label{fig:FAA}
+\end{figure}
+The figure shows the main device functions in the system, written with an ``AF\_" in front of the function name. \\
+\textbf{Top-level function:} AF\_BeerFactory\\
+\textbf{Description (RQ):} Orchestrates the entire beer factory. It is composed of the following functions:\\
+
+\textbf{AF\_OperatorInterface} \\
+\textbf{Description (RQ):} Handles all interactions with the operator: receives operator commands, and presents machine, batch and monitoring information on the dashboard. \\
+\textbf{Ports (Input):} Operator input (from Operator), DashboardData (from AF\_Monitoring), MachineList, BatchStatus (from AF\_Backend) \\
+\textbf{Ports (Output):} DashboardView, AddRemoveReq, StopResumeCmd \\
+
+\textbf{AF\_Monitoring} \\
+\textbf{Description (RQ):} Monitors the machines using their heartbeats and determines the health of each machine. \\
+\textbf{Ports (Input):} Heartbeats (from AF\_Machines) \\
+\textbf{Ports (Output):} MachineHealth, DashboardData  \\
+
+\textbf{AF\_Backend} \\
+\textbf{Description (RQ):} Handles the scheduling of the production (Greedy or Star), the discovery of new machines, and flush recovery. Provides machine and batch data to the OperatorInterface. \\
+\textbf{Ports (Input):} BatchDone, BatchFailed, MachineReg (from AF\_Machines), ResourceAvailability (from AF\_Inventory), MachineHealth (from AF\_Monitoring), AddRemoveReq, StopResumeCmd (from AF\_OperatorInterface) \\
+\textbf{Ports (Output):} StartBatchCommand, FlushCommand, MachineAccept, MachineList, BatchStatus \\
+
+\textbf{AF\_Inventory} \\
+\textbf{Description (RQ):} Keeps track of the stock levels and tells the scheduler whether there are enough resources to start a batch. \\
+\textbf{Ports (Input):} IngredientUse (from AF\_Machines), Delivery (from Suppliers) \\
+\textbf{Ports (Output):} ResourceAvailability \\
+
+\textbf{AF\_Machines} \\
+\textbf{Description (RQ):} The machines in the production line (mashing, lautering, boiling, whirlpooling, fermentation \& maturation, and filtering), responsible for producing the beer. \\
+\textbf{Ports (Input):} StartBatchCommand, FlushCommand, MachineAccept (from AF\_Backend) \\
+\textbf{Ports (Output):} Heartbeats (to AF\_Monitoring), BatchDone, BatchFailed, MachineReg, IngredientUse, FinishedBatch, FlushBeer\\
+\subsubsection{Component view}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=1\linewidth]{images/component_view.pdf}
+    \caption{Component view}
+    \label{fig:component_view}
+\end{figure}
+Figure~\ref{fig:component_view} shows different logical components of the system and the communication between them. The system is divided into: the operator's frontend, the backend containing the scheduler, and one controller per machine. The frontend can talk with the backend through HTTP using an API. The backend and the machine controllers exchange different tyeps of messages over two buses. Kafka carries the commands of the scheduler and the replies of the machines. The heartbeat of each machine is carried through MQTT. The backend keeps the current state of production in Redis and persistent data in Postgres. Because the machines only communicate through the buses, one machine can fail or be added without changing the others, which supports availability and integrability.
+\subsubsection{Context diagram}
+In Figure~\ref{fig:context}, we have identified a simplified version of our beer factory in its context. Our simulated beer factory would need hops, malt, water, yeast and CO2 as inputs. The output, beer, would be sent to a packaging management system. Some of the output would be considered waste and sent to the Waste Management Facility. For simplification purposes, we decided not to include these ingredients as inputs, as our beer factory is about optimizing production through the scheduler and its architecture.
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=1\linewidth]{images/contextdiagram.png}
+    \caption{Context diagram}
+    \label{fig:context}
+\end{figure}
+\subsubsection{Sequence diagram}
+In Figure~\ref{fig:sequence} a sequence diagram for one run of the production line in the factory can be seen. The scheduler sends the start message for each machine (step 4), which will then run for a given amount of time. When a machine is done the scheduler will send the start message to the next machine on repeat, marked by the box in the figure, until the production is done. Note that all communication between the scheduler and the machines is done with a message bus. There are two alternative routes that can be taken, depending on the type of scheduler, shown in the Alt box. The difference is in the way the scheduler starts a new batch.
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=1\linewidth]{images/sequence_diagram.png}
+    \caption{Sequence diagram}
+    \label{fig:sequence}
+\end{figure}
 
 \section{Formal verification and validation}
 \label{sec:formal_v_and_v}
-Formal verification and validation of system(s).
+%The main focus of our project is the production of the beer. A stakeholder would also be interested in maximizing the production of beer, so verifying the efficiency of the system is important.\\
+%The scope of the verification and validation is therefore the production line. 
+%The quality attribute related to this is efficiency.\\
 
+For our system we use UPPAAL \cite{UPPAAL} to verify and validate  the communication between the scheduler and the machines, as this is the core of the production line.  \\
+The main constraints for the system is:
+\begin{itemize}
+    \item \textit{Order constraint} \\
+    It is important that the machines follow a specific order. This constraint is enforced by the guards in the scheduler.
+    \item \textit{Reaction constraint} \\
+    To keep production time as low as possible it is important that there isn't long delays, so a step should start as soon as it's predecessor is done.
+    \item \textit{Execution time constraint} \\
+    There are specific times for each machine, as each step has a defined time, and these should be followed as it would otherwise create unnecessary delays in production. This constraint is enforced by clock invariants in each machine.
+\end{itemize}
+To specify the inter-behavior between the function blocks (FB) a Network of Timed Automata (NTA) was made. This can be seen in Figure~\ref{fig:NTA}.
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.5\linewidth]{images/NTA.png}
+    \caption{NTA for the TAs}
+    \label{fig:NTA}
+\end{figure}
+The NTA shows how the synchronization between the different TA is executed. In our system it is done by the TA of each machine connecting to the scheduler, so it can ensure the Order Constraint for the system.\\
+The machines follow the template in Figure~\ref{fig:mashing}.
+%An example of the TA for a machine can be seen in figure \ref{fig:mashing}. This can be seen as a template for how the different machine are set up, with some changes to accommodate the specific functionalities.
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.5\linewidth]{images/mashing.png}
+    \caption{Mashing}
+    \label{fig:mashing}
+\end{figure}
+The tanks, which can be seen in Figure~\ref{fig:tanks}, are modeled so they can run concurrently, since they are the bottleneck. 
+%This is because the tanks need to be able to "run" concurrently, as a way to try and minimize the bottleneck they establish. 
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=1\linewidth]{images/tanks.png}
+    \caption{Tanks}
+    \label{fig:tanks}
+\end{figure}
+The scheduler automaton in Figure~\ref{fig:star_scheduler} models the Star scheduler. The hub-and-spoke shape, with one location per machine around the central location, lets multiple batches be in production at the same time. 
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=1\linewidth]{images/scheduler.png}
+    \caption{Star Scheduler}
+    \label{fig:star_scheduler}
+\end{figure}
+
+We checked deadlock freedom (\texttt{A[] not deadlock}), that the buffers between steps never become negative (\texttt{A[] wort\_batches >= 0}, and likewise for sweet wort), and that every location of every machine and the scheduler is reachable (\texttt{E<>}), i.e.\ each step can be executed. All queries were satisfied, as can be seen in Figure~\ref{fig:verification}. This means the model is deadlock-free and that every step can be executed.
+%Different verifications were made to ensure that each machine functions as expected, by checking that each step in the Timed Automata is executed. This is done by specify the intra-behavior in each TA. It is also verified if there are any deadlock and if the batch production is as expected through the production line. This is done by checking the inter-behavior between the machines and the scheduler. The check of the verifications can be seen on figure \ref{fig:verification}.
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=1\linewidth]{images/verification.png}
+    \caption{Verification of TAs in UPPAAL}
+    \label{fig:verification}
+\end{figure}
 
 \section{Evaluation}
 \label{sec:evaluation}
-
 % Empirical evaluation
-This Section describes the evaluation of the proposed design.
-Section \ref{sec:design} introduces the design of the experiment to evaluate the system. 
-Section \ref{sec:measurements} identifies the measurements in the system for the experiment.
-Section \ref{sec:pilot_test} describes the pilot test used to compute the number of replication in the actual evaluation. 
-Section \ref{sec:analysis} presents the analysis of the results from the experiment. 
+This Section describes the evaluation of the proposed design, specifically focused on the difference in schedulers and designed around performance (QAR-1) and efficiency (QAR-2).
+\begin{comment}
+Section \ref{sec:design} introduces the design of the experiment, including the hypotheses.
 
+Section \ref{sec:measurements} identifies the measurements in the system for the experiment.
+
+Section \ref{sec:pilot_test} describes the procedure. 
+
+Section \ref{sec:analysis} presents the analysis of the results from the experiment. 
+\end{comment}
 \subsection{Experiment design}
 \label{sec:design}
+To test the design of the scheduler in our system we made a technology-oriented experiment with two different schedulers. The experiment is set up to test the Performance, defined as the production time (makespan) for a set amount of batches, and Efficiency, defined as the extent to which time is well used for the intended task. 
+%Performance is . Efficiency is , meaning that a higher utilization of a machine is desirable for higher efficiency.
+\subsubsection{Hypotheses}
+\leavevmode\\
+For 24, 50 and 100 batches, H0: both schedulers give the same production time (makespan) (Test 1) and utilization (Test 2). H1: Star gives a shorter production time and a higher utilization. \\
+Measurements: Makespan in simulated hours, from the start of the first mash to the end of the last filtering, taken from the MAKESPAN in the log. Machine utilization = n × duration / (count × makespan), per machine type, where n is the number of batches and count is is the number of machines of that type.
+\begin{comment}
+\subsubsection*{Test 1 (Performance)} 
+\leavevmode\\
+H0: For the same number of batches (24, 50, 100), the schedulers have the same production time.\\ %Production time is defined as the time from the start of the first mash to the end of the last filtering.\\
+H1: For the same number of batches (24, 50, 100), the Star scheduler has a shorter total production time than the Greedy scheduler. \\
+Measurement: makespan in simulated hours, from the start of the first mash to the end of the last filtering, taken from the MAKESPAN in the log.
+\subsubsection*{Test 2 (Efficiency)} 
+\leavevmode\\
+H0: For each batch size and each machine type, mean utilization is equal for both schedulers.\\
+H1: For each batch size and each machine type, mean utilization is higher for the star scheduler. \\
+Measurement: Machine utilization = n × duration / (count × makespan), per machine type, where n is the number of batches and count is is the number of machines of that type.
+
+\subsubsection*{Analysis method} 
+\leavevmode\\
+Each scheduler was run 5 times for 24, 50, and 100 batches respectively. The runs are explained in section \ref{sec:pilot_test}. All step durations are fixed and the only difference between the two conditions is the scheduler, so no variation between runs are expected with repeated runs used to confirm this. If the runs are identical a significance test adds no further information, so the hypotheses are evaluated based on the observed values, using descriptive statistics.\\
+As all batches and step durations are identical, utilization is a deterministic function of the makespan. This means that Test 2 uses the same measurements as Test 1, and the results of Test 2 are an interpretation of the Test 1 results in terms of efficiency and not an independent experiment.
+\end{comment}
+\subsection{Experimental procedure and analysis}
+\label{sec:pilot_test}
+The experiment was run on the brewery plant described in section \ref{sec:design_and_analysis_modelling}, with 24 fermentation tanks and one machine each for mashing, lautering, boiling, whirlpooling and filtering. One simulated hour corresponds to one real second.
+Each scheduler was run 5 times per batch size, the batch sizes being 24, 50, and 100. The number was fixed in advance and no runs were added after seeing the results.
+To avoid drift from the system affecting the results, the runs of the two schedulers were alternated, and for every run a new Kafka consumer group was started and the Redis state was reset.
+All step durations are fixed and the only difference between the two conditions is the scheduler, so no variation between runs is expected, with repeated runs used to confirm this. If the runs are identical a significance test adds no further information, so the hypotheses are evaluated based on the observed values, using descriptive statistics.
+As all batches and step durations are identical, utilization is a deterministic function of the makespan. This means that Test 2 uses the same measurements as Test 1, and the results of Test 2 are an interpretation of the Test 1 results in terms of efficiency and not an independent experiment.
 
 \subsection{Measurements}
 \label{sec:measurements}
-
-\subsection{Pilot test}
+Independent variable: The number of batches (24, 50, 100). \\
+Treatment: The scheduler (Star and Greedy). \\
+Dependent variable: Production time (Makespan) and machine utilization, which is derived from the production time. The Makespan is from start timer to stop timer, as seen in the sequence diagram in Figure~\ref{fig:sequence}.
+%Controlled variables?
+\begin{comment}
+\subsection{Experimental procedure}
 \label{sec:pilot_test}
-
+The experiment was run on the Brewery plant described in section \ref{sec:design_and_analysis_modelling}, with 24 fermentation tanks and one machine each for mashing, lautering, boiling, whirlpooling and filtering. One simulated hour corresponds to one real second.
+Each scheduler was run 5 times per batch size, the batch sizes being 24, 50, and 100. The number was fixed in advance and no runs were added after seeing the results.
+To avoid drift from the system affecting the results, the runs of the two schedulers were alternated, and for every run a new Kafka consumer group was started and the Redis state was reset.
+\end{comment}
 \subsection{Analysis}
 \label{sec:analysis}
-
+\subsubsection{Performance}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\linewidth]{images/ProdTime.png}
+    \caption{Production Time per scheduler and batch size}
+    \label{fig:prodtime}
+\end{figure}
+For all batch sizes the Star Scheduler was consistently faster than the Greedy Scheduler, as can be seen in Figure~\ref{fig:prodtime}. Since all 5 runs per condition gave identical makespans, the difference is caused by the scheduling rule and not by noise. Based on this the null hypothesis is rejected and the alternative hypothesis is accepted. \\
+The production time also stays within the limits of QAR-1 (Table \ref{tab:qa-requirements}), e.g. the expected production time for 24 batches with the Star Scheduler is 390 hours and the actual time is 390 hours. This means the difference is 0\% in the experiment, well within the 5\% limit. This means the Star scheduler reaches the theoretical optimum, so the scheduling rule cannot be further improved in this setup. \\ 
+As the difference in production time was biggest at 24 batches, we hypothesized that this trend would follow for all batch sizes that are multiples of the number of tanks. In Figure~\ref{fig:performance} a graph showing the predicted production time difference can be seen. It is made based on the production times logged for 100 batches, so some differences would be expected but it gives an idea of the trend in time difference. 
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\linewidth]{images/Performance.png}
+    \caption{Predicted performance over 100 batches}
+    \label{fig:performance}
+\end{figure}
+\subsubsection{Efficiency}
+The Star scheduler achieves higher tank utilization than the Greedy scheduler at all three batch sizes Figure~\ref{fig:tankut}, so H0 is rejected and H1 accepted for Test~2 as well. As this follows directly from the makespan, it is not independent evidence.\\
+QAR-2 (Table \ref{tab:qa-requirements}) requires at least 70\,\% tank utilization for 100 batches, and this is met by both schedulers (80,92\% for Greedy and 82,64\% for Star). The difference is bigger at 24 batches, where greedy is below 70\% (69,57\%) while Star reaches 86,15\%. This could also indicate that the utilization is highest when the amount of batches made is multiples of the amount of tanks. 
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.85\linewidth]{images/TankUt.png}
+    \caption{Tank utilization across batches }
+    \label{fig:tankut}
+\end{figure}
+At 24 batches the other machines are used only 5 to 12\,\% of the time, against 70 to 86\,\% for the tanks, which confirms the tanks as the bottleneck. Their slightly higher utilization under Star results from the shorter makespan alone, not from an efficiency gain of their own.
+\begin{comment}
+As can be seen on figure \ref{fig:machineut} the utilization of the other machines in the production line is significantly lower than the utilization of the tanks. This indicates that the tanks are a bottleneck in our system, which is expected as a batch spends 336 of the 344 hours there. \\  
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=1\linewidth]{images/MachineUt24.png}
+    \caption{Machine utilization at 24 batches }
+    \label{fig:machineut}
+\end{figure}
+\end{comment}
+\subsection{Discussion}
+The Star scheduler meets the QAR-1 and QAR-2 requirements and has both better performance and efficiency than the Greedy scheduler. It should therefore be used as the default scheduler. As the efficiency gain was smaller at batch sizes that are not multiples of 24 the batch counts should be planned to be multiples of 24.\\
+As this experiment had fixed times and no failures the optimal results Star had is specific to the simulation, and further tests with failures should be conducted before deployment.
 
 \section{Conclusion}
 \label{sec:conclusion}
-Conclusion of the report, discussion and relevant future work.
+We designed a software architecture for an Industry 4.0 beer factory in such a way, so that the bottleneck of the line is used as well as possible. We created an architecture in which a central scheduler is steering the factory by sending commands to machines over a message bus and monitoring them with heartbeats.
+
+The experiment answers our research questions. The performance, as we defined it, was maximized by the Star scheduler, which was faster than the Greedy scheduler at 24, 50 and 100 batches. Efficiency, measured as the utilization of fermentation tanks, increases when a batch is started before a tank becomes free. The Star scheduler reached a higher tank utilization at every batch size.
+
 
 \subsection{Discussion}
 \label{sec:Discussion}
+The results show that a central (Star) scheduler can run the optimum of QAR-1 and meet the requirements of QAR-2 at 100 batches. The main limitation of the work in this project is the scope. Only two of the ten quality attributes requirements were evaluated, while the others are only supported by the design. The UPPAAL model only covers the communication of the Star scheduler, without heartbeats. The experiment is a deterministic simulation of the production, with fixed durations and no failures. This means it shows the best case of the system, not how it would be in a real brewery. \\
+In this project several tradeoffs were accepted. Having a central scheduler optimizes the production, but it is a single point of failure. There is also only one of each machine, except for the tanks, meaning a failure in any of them will result in the production line stopping. This could be rectified by adding more machines, as supported by the design (QAR-3), in future iterations. Having multiple message buses, which does serve different needs, adds operational complexity to the system. \\
+In the process of developing the system a lot of the earlier work focused on the physical aspects, while the end result is software. This can be seen in the functional requirements, where the ones that aren't implemented is about hardware. This is also true for the design-level diagrams, which ended up not adding a lot to the development. Limiting some of the architecture work to focus more on what is implemented would have left more time for evaluating the developed system.
 
 \subsection{Future work}
 \label{sec:future_work}
+While this study gives valuable insight into the creation of a functioning beer factory, we have identified several aspects that could be improved upon in future work.\\
+The first step that we think should be taken for this project is the addition of different beer recipes, which would re-use the existing production line to make different beer types; this would be nicely paired with the addition of sensors that could monitor the different batches' physical properties while in the production line to ensure the highest possible beer quality and the mechanical integrity of every machine.\\
+Next, work on the 24/7 deployment should be conducted: our current implementation requires an Operator to specify the number of batches to produce so that the Star Scheduler can optimize production, but real, continuous beer production might be needed in a bigger beer factory.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
 \vspace{12pt}
-
 \newpage
 \section*{Contributions}
-\begin{tabular}{l|p{0.6\linewidth}}
-Name & Contribution\\
+\begin{table}[!htbp]
+\centering
+\caption{Team Member Participation}
+\label{tab:contribution-brewery}
+\renewcommand{\arraystretch}{1.2}
+\setlength{\tabcolsep}{3pt}
+\footnotesize
+\begin{tabularx}{\columnwidth}{|>{\raggedright\arraybackslash}X|*{5}{>{\centering\arraybackslash}p{0.85cm}|}}
+\hline
+\textbf{Activity} & \textbf{Jedrzej Tomasz Miga} & \textbf{Katrín Viktoría Hjartardóttir} & \textbf{Márton Szőllős} & \textbf{Nicola Picarella} & \textbf{Vera Kirk Jeppesen} \\
+\hline
+Case study scoping (brewery domain) & \% & \% & \% & \% & \% \\
+\hline
+Defining use cases & \% & \% & \% & \% & \% \\
+\hline
+Quality attribute scenarios & \% & \% & \% & \% & \% \\
+\hline
+Architecture design and modelling (PlantUML / Visual Paradigm) & \% & \% & \% & \% & \% \\
+\hline
+Technology selection (message broker, protocols) & \% & \% & \% & \% & \% \\
+\hline
+Scheduler and machine implementation (C) & \% & \% & \% & \% & \% \\
+\hline
+Messaging and heartbeat (MQTT) & \% & \% & \% & \% & \% \\
+\hline
+Backend implementation (Java) & \% & \% & \% & \% & \% \\
+\hline
+Formal verification (UPPAAL) & \% & \% & \% & \% & \% \\
+\hline
+Experiments and evaluation & \% & \% & \% & \% & \% \\
+\hline
+Writing final report & \% & \% & \% & \% & \% \\
+\hline
+\end{tabularx}
+\end{table}
+\end{latex}
+\section{Appendix}
+\subsection{Production steps}
+\begin{table}[!h]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Production steps}\label{tab:production-steps}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.27\columnwidth}
+                >{\raggedright\arraybackslash}p{0.17\columnwidth}
+                >{\raggedright\arraybackslash}p{0.23\columnwidth}
+                >{\raggedright\arraybackslash}p{0.23\columnwidth}@{}}
+\toprule
+\textbf{Production step} & \textbf{Duration} & \textbf{Input} & \textbf{Output} \\
+\midrule
+Mashing                   & 2\,h                  & Malt           & Wort           \\
+Lautering                 & 2\,h                  & Wort           & Sweet wort     \\
+Boiling                   & 1\,h                  & Sweet wort     & Hot wort       \\
+Whirlpooling              & 1\,h                  & Hot wort       & Clarified wort \\
+Fermentation \& Maturation & 14 days (336\,h)     & Clarified wort & Beer           \\
+Filtering \& Carbonation   & 2\,h                  & Beer           & Finished batch \\
+\bottomrule
 \end{tabular}
+\end{table}
+
+\subsection{Requirement linking}
+\begin{figure}[!h]
+    \centering
+    \includegraphics[width=1\linewidth]{images/req_link.drawio.pdf}
+    \caption{Requirements linked to features}
+    \label{fig:requirement-linking}
+\end{figure}
+
+\subsection{Functional requirements - additional}
+\begin{table*}[h!]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Functional requirements - additional}\label{tab:functional-requirements-2}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.06\textwidth}
+                >{\raggedright\arraybackslash}p{0.13\textwidth}
+                >{\raggedright\arraybackslash}p{0.34\textwidth}
+                >{\raggedright\arraybackslash}p{0.315\textwidth}
+                >{\centering\arraybackslash}p{0.07\textwidth}@{}}
+\toprule
+\textbf{ID} & \textbf{Name} & \textbf{Requirement} & \textbf{Acceptance} & \textbf{Priority} \\
+\midrule
+FR-8 & Beer selection &
+A supervisor shall be able to select the beer type (Beer A or Beer B) for a new batch, and the system shall apply that beer's recipe parameters to every production step. &
+After Beer B is selected, every step of the production runs successfully with Beer B parameters. & W \\
+\midrule
+FR-9 & Supervisor machine flushing &
+The supervisor shall be able to flush a batch from any single machine in the supervisor interface. &
+When a supervisor flushes a machine, the batch is flushed and the machine is marked as idle. & W \\
+\midrule
+FR-10 & Batch record details\newline \emph{Refinement of FR-6} &
+The system shall record, for every batch, the beer type and sensor values from the steps that apply. &
+After a batch, there is a record log that contains this information. & W \\
+\midrule
+FR-11 & Machine functionality details &
+Each machine shall control its process values (e.g.\ mash temperature, boil temperature, hop addition timing, fermentation temperature) to the values in the selected recipe. &
+Each value stays within the recipe range during its step. & W \\
+\midrule
+FR-12.1 & Beer monitoring &
+The system shall show the supervisor the live and historical sensor values (e.g.\ temperature, pH, density, turbidity) of each active stage, with a refresh rate of 1\,Hz. &
+In a trial run, 100\% of sensor value changes are shown on the interface, updated at least once per second. & W \\
+\midrule
+FR-12.2 & Beer monitoring failure detection &
+The system shall raise an alarm when a sensor value leaves the range of the recipe. &
+A simulated out-of-range value produces an alarm on the supervisor screen. & W \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
 \end{document}
