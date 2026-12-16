@@ -1,22 +1,28 @@
 # Hand-in: one zip with the repository, the compiled programs and the group report.
 #
-# It runs after every successful "CI/CD Workflow" run on main/master, and takes
-# the repository and the build from that run, so the hand-in always matches code
-# that passed its tests. Building and testing are described in cicd.yml only.
+# For now it runs next to the CI/CD Workflow instead of after it, so the report
+# is ready in a few minutes. The programs in build/ come from the latest
+# successful CI/CD run on master, which may be one commit behind this one:
+# before the final submission, run this again once CI is green.
 #
-# To make a hand-in without pushing: Actions -> CI/CD Workflow -> Run workflow.
+# Run it by hand: Actions -> Handin workflow -> Run workflow.
 # Download it from: Actions -> Handin workflow -> the run -> Artifacts.
 #
-#   (CI/CD Workflow succeeded) ─ compile-report ─ upload-handin
+#   compile-report ─ upload-handin
 name: Handin workflow
 
 on:
-  workflow_run:
-    workflows: ["CI/CD Workflow"]
-    types: [completed]
+  push:
     branches:
       - main
       - master
+  # Adds a "Run workflow" button to the Actions tab.
+  workflow_dispatch:
+
+# A newer run cancels the one it supersedes.
+concurrency:
+  group: handin-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   PROJECT_NAME: BeerFactory
@@ -25,20 +31,12 @@ env:
 jobs:
   # The LaTeX source copied from Overleaf lives in report/GroupTemplate (main.tex).
   compile-report:
-    # Only CI runs of this repository's own branches: a pull request from a fork
-    # whose branch is also called master would otherwise match too.
-    if: >-
-      github.event.workflow_run.conclusion == 'success'
-      && github.event.workflow_run.event != 'pull_request'
-      && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - name: Checkout the commit CI tested
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
       - name: Install LaTeX
         run: |
           sudo apt-get update
@@ -58,26 +56,35 @@ jobs:
           if-no-files-found: error
           path: report/GroupTemplate/main.pdf
 
-  # Packs the repository and build of the CI run, and the report, into one artifact.
+  # Packs this commit's repository, the latest CI build and the report into one artifact.
   upload-handin:
     needs: compile-report
     runs-on: ubuntu-latest
     permissions:
-      actions: read   # to download the CI run's artifacts
+      contents: read
+      actions: read   # to find the CI run and download its build
     steps:
-      - name: Download repository from the CI run
-        uses: actions/download-artifact@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
-          name: repository-artifacts
           path: handin/repository
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-      - name: Download build from the CI run
+          persist-credentials: false
+      # Only push runs: a pull request from a fork whose branch is also called
+      # master would match --branch master too, and could supply its own build.
+      - name: Find the latest successful CI/CD run on master
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          echo "run-id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow cicd.yml
+          --branch master --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          >> "$GITHUB_OUTPUT"
+      - name: Download build from that CI run
         uses: actions/download-artifact@v4
         with:
           name: build-artifact
           path: handin/build
-          run-id: ${{ github.event.workflow_run.id }}
+          run-id: ${{ steps.ci.outputs.run-id }}
           github-token: ${{ github.token }}
       - name: Download report
         uses: actions/download-artifact@v4
@@ -91,4 +98,6 @@ jobs:
         with:
           name: handin-${{ env.PROJECT_NAME }}-${{ env.GROUP_NUMBER }}
           include-hidden-files: true
-          path: handin/
+          path: |
+            handin/
+            !handin/repository/.git
