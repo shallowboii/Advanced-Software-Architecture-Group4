@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   latex:
     image: latexcompiler
@@ -10,3 +8,6 @@ services:
       - type: bind
         source: ./GroupTemplate
         target: /groupreport
+      - type: bind
+        source: ./ReflectionsTemplate
+        target: /reflection
