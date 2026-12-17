@@ -17,7 +17,7 @@
 \usepackage{tcolorbox}
 \usepackage{amsthm}
 \usepackage{float}
-\usepackage{svg}
+\usepackage[inkscapelatex=false]{svg}
 %\usepackage[english]{babel}
 \usepackage{pifont} % checkmarks
 %\theoremstyle{definition}
@@ -64,7 +64,7 @@
 %  {\footnotesize 978-1-6654-8356-8/22/\$31.00 ©2022 IEEE\hfill}% <--- Change here
 %  \gdef\mycopyrightnotice{}% just in case
 %}
-      
+  
 \title{Industry 4.0 brewery\\
 }
 
@@ -132,18 +132,17 @@ Industry 4.0, Software architecture, Brewery scheduling, Formal verification, Ti
 \section{Introduction and Motivation}
 \label{sec:introduction}
 
-In an Industry 4.0 production system, the machines are connected to software that follows their state and makes decisions while production is running. The software is then a component of the production line. The system has a crucial role in the production, and therefore its architecture has a direct influence on the production line.
+In an Industry 4.0 production system, the machines are connected to software that follows their state and makes decisions while production is running. The software is then a component of the production line and has an influence on the architecture. 
 
-A brewery is an example of such a production system. A batch of beer is created by following production steps (Table \ref{tab:production-steps}), where five of them take one or two hours each, while one, fermentation and maturation, takes 14 days, which is 336 of the 344 hours a batch needs. This step can be identified as the bottleneck of the factory, and an hour in which a fermentation tank stands empty is an hour lost for the whole system \cite{Rahman1998}. To combat this, we can decide when a new batch is started in a smarter way, to make sure that an empty tank will not have to wait for a new batch. 
+A brewery is an example of such a production system. A batch of beer is created by following production steps (Table \ref{tab:production-steps}), where fermentation and maturation takes considerably longer than the other machines. This step can be identified as the bottleneck of the factory, and an hour in which a fermentation tank stands empty is an hour lost for the whole system \cite{Rahman1998}. To combat this, we can decide when a new batch is started in a smarter way, to make sure that an empty tank will not have to wait for a new batch. 
 
-This decision has to be made while the factory is running, and that makes it an architectural problem. In order to make a decision, the scheduler needs the current state of every machine and every tank, failures have to be detected, and an operator has to be able to stop a machine within a second. A central scheduler has the advantage of having a complete view of the line, but it is also a single point that the rest of the system depends on \cite{Leitao2009}.
+This means that a decision has to be made while the factory is running: a central scheduler needs the current state of every machine and every tank, and failures have to be detected. The scheduler has the advantage of having a complete view of the line, but it is also a single point that the rest of the system depends on \cite{Leitao2009}.
 
-In this paper, we design and prototype such a system for a medium-sized brewery. Sections \ref{sec:problem} to \ref{sec:qas} state the problem, the related work, the use cases and the quality attribute requirements. Section \ref{sec:design_and_analysis_modelling} describes the architecture and its technology choices. Section \ref{sec:formal_v_and_v} verifies the communication between the scheduler and the machines in UPPAAL \cite{UPPAAL}. Section \ref{sec:evaluation} compares two schedulers on the running prototype: a Greedy scheduler that starts a batch as soon as a tank is free, and a Star scheduler that starts it when a tank will be free by the time the batch reaches it. The Star scheduler is faster at every batch size and achieves higher tank utilization. Section \ref{sec:conclusion} concludes.
+In this paper, we design and prototype such a system for a medium-sized brewery. Sections \ref{sec:problem} to \ref{sec:qas} state the problem, the related work, the use cases and the quality attribute requirements. Section \ref{sec:design_and_analysis_modelling} describes the architecture and its technology choices. Section \ref{sec:formal_v_and_v} verifies the communication between the scheduler and the machines in UPPAAL \cite{UPPAAL}. Section \ref{sec:evaluation} compares two schedulers on the running prototype: a Greedy scheduler that starts a batch as soon as a tank is free, and a Star scheduler that starts it when a tank will be free by the time the batch reaches it. Section \ref{sec:conclusion} concludes.
 \section{Problem and Approach}
 
 \label{sec:problem}
-\emph{Problem.}
-Our project focuses on the creation of a production line for a medium-sized beer factory.
+%\emph{Problem.}
 We decided to build the whole system from scratch, thus making this a ``greenfield" development project, as opposed to a ``brownfield" one.
 
 The terms ``brownfield" and ``greenfield" come from land development: greenfield refers to undeveloped land, whereas brownfield refers to previously used land \cite{BrownGreenField}.
@@ -172,20 +171,20 @@ The following steps are taken to answer this paper's research questions:
 \label{sec:related_work}
 Scheduling beer production may be challenging due to the beer staying in the fermentation tanks for a significant amount of time, relative to other steps in the production process, usually between 3 and 41 days depending on the beer \cite{Baldo2014, Georgiadis2021}. Existing papers attempt to solve this problem using different methods, such as computing a production plan for the future \cite{Baldo2014, Georgiadis2021, Mickein2022}, or running a simulation of a real brewery to create and compare schedules  \cite{Zuluaga2012}. In these solutions, the plan is made in advance, and the decisions are not made in real time while the production is running.
 
- A different approach would be to apply a fixed rule at runtime. Many such rules exist and are usually compared by simulation in \cite{Panwalkar1977}.  The theory of constraints tells us that the rules should watch the bottleneck, the slowest step, because an hour lost there is an hour lost for the whole system     \cite{Rahman1998}. Glassey and Resende \cite{Glassey1988} proposed a rule called ``starvation avoidance", which is about starting new work early enough so that the step that is a bottleneck does not need to wait for other parts of the system. A later study confirms that rules built around the bottleneck work best when the bottleneck is strong \cite{Thurer2017}. This is definitely the case for the fermentation step in a beer production line.
+ A different approach would be to apply a fixed rule at runtime. Many such rules exist and are usually compared by simulation \cite{Panwalkar1977}.  The theory of constraints tells us that the rules should watch the bottleneck, the slowest step, because an hour lost there is an hour lost for the whole system \cite{Rahman1998}. Glassey and Resende \cite{Glassey1988} proposed a rule called ``starvation avoidance", which is about starting new work early enough so that the step that is a bottleneck does not need to wait for other parts of the system. A later study shows that rules built around the bottleneck work best when the bottleneck is strong \cite{Thurer2017}. This is definitely the case for the fermentation step in a beer production line.
 
 To our knowledge, such rules have not been tested on a beer brewery line. We compare two rules in a simulated environment, with a Greedy scheduler that starts a batch when a tank is free, and a Star scheduler that follows the starvation avoidance idea and starts a new batch when a tank will be free by the time the batch reaches it. The rule also shapes the architecture: it needs the state of every machine and tank, so the scheduler receives the information needed to make the decisions. A central decision-making component gives better optimization but weaker tolerance to faults \cite{Leitao2009}. We accept this and add heartbeat monitoring to detect failed machines.
 
 \section{Use Case}
 \label{sec:use_case}
 The Beer Production System's functionality is relatively simple; the main stories are shown in the Use Case Diagram in Figure~\ref{fig:use_case_diagram}.
-\begin{figure}
+\begin{figure}[h!]
     \centering
         \includegraphics[width=1\linewidth]{images/useCaseDiagram.png}
     \caption{Use Case Diagram}
     \label{fig:use_case_diagram}
 \end{figure}
-
+\\ \\
 An Operator can take any of those actions using the system's dashboard, and they encapsulate the essentials of such a production factory.\\
 Each of those stories is described in the table in Figure~\ref{fig:use_case_table}.
 
@@ -299,7 +298,7 @@ During the selection of tactics, two trade-offs were identified. First, having a
 
 \subsubsection*{Functional requirements}
 
-Functional requirements describe what the system should do and were, like the quality attribute requirements derived from the use cases. Since the quality attributes drive the architecture, functional requirements will not be discussed in detail. However, they still serve as responsibilities that the architecture must support. The requirements that were implemented are listed in Table \ref{tab:functional-requirements} while the ones that were not implemented can be found in Table \ref{tab:functional-requirements-2}. The links from both functional and quality attribute requirements to the features of the system are shown in Figure~\ref{fig:requirement-linking}.\\
+Functional requirements describe what the system should do and were, like the quality attribute requirements derived from the use cases. Since the quality attributes drive the architecture of this project, functional requirements will not be discussed in detail. However, they still serve as responsibilities that the architecture must support. The requirements that were implemented are listed in Table \ref{tab:functional-requirements} while the ones that were not implemented can be found in Table \ref{tab:functional-requirements-2}. The links from both functional and quality attribute requirements to the features of the system are shown in Figure~\ref{fig:requirement-linking}.\\
 
 
 \begin{table*}[!t]
@@ -348,18 +347,16 @@ The finished batches count is visible on the supervisor interface. & C \\
 
 \subsubsection*{Message buses/Middleware}  \hfill\\
 In this section we justify our decisions and explain the technologies and protocols related to message buses. \\
- We have considered MQTT, AMQP and CoAP as a messaging protocols. Both MQTT and CoAP are mostly used in IOT and resource scarce environments \cite{naik2017choice}. The differences lie in their transport protocol; MQTT uses TDP meanwhile CoAP uses UDP \cite{naik2017choice}. Noteworthy difference is that MQTT uses publish/subscribe messaging protocol and Client/Broker as architecture meanwhile CoAP supports request/response and resource/observe with Client/Server architecture \cite{naik2017choice}.
-AMQP is similar to MQTT, both uses the same TDP as their transport protocol with the same Client/Broker architecture \cite{naik2017choice}. The differences are mainly that AMQP was designed for reliability and interoperability. AMQP has a bit more resource requirement and message overhead over MQTT \cite{naik2017choice}.\\
-We have considered Mosquitto, HiveMQ, ActiveMQ Artemis and RabbitMQ as brokers. ActiveMQ and HiveMQ both are written in Java \cite{paul2026benchmarkingmessagebrokersiot}. ActiveMQ supports more protocols such as MQTT, AMQP, where HiveMQ only supports MQTT \cite{paul2026benchmarkingmessagebrokersiot}. HiveMQ has one of the highest small message latency, however it is one of the best scaling brokers \cite{paul2026benchmarkingmessagebrokersiot}. Mosquitto was written in C, it supports MQTT \cite{paul2026benchmarkingmessagebrokersiot} . It is one of the best broker for the most resource-constrained hardware, however because it uses single threaded event loop, that can cap its throughput significantly \cite{paul2026benchmarkingmessagebrokersiot}. RabbitMQ originally was developed for AMQP, however over the years it started to support more protocols, initially with multiple drawbacks. Now it has one of the lowest latencies at QoS-1 over MQTT \cite{paul2026benchmarkingmessagebrokersiot}. The remaining drawback is that it does not support MQTT with  QoS-2 \cite{rabbitmq}\\
+We have considered MQTT, AMQP and CoAP as a messaging protocols. Both MQTT and CoAP are mostly used in IOT and resource scarce environments \cite{naik2017choice}. The differences lie in their transport protocol; MQTT uses TCP meanwhile CoAP uses UDP \cite{naik2017choice}. Noteworthy difference is that MQTT uses publish/subscribe messaging protocol and Client/Broker as architecture, meanwhile CoAP supports request/response and resource/observe with Client/Server architecture \cite{naik2017choice}.
+AMQP is similar to MQTT, both uses the same TCP as their transport protocol with the same Client/Broker architecture \cite{naik2017choice}. The differences are mainly that AMQP was designed for reliability and interoperability. AMQP has higher resource requirements and message overhead than MQTT \cite{naik2017choice}.\\
+We have considered Mosquitto, HiveMQ, ActiveMQ Artemis and RabbitMQ as brokers. ActiveMQ and HiveMQ both are written in Java \cite{paul2026benchmarkingmessagebrokersiot}. ActiveMQ supports more protocols such as MQTT, AMQP, where HiveMQ only supports MQTT \cite{paul2026benchmarkingmessagebrokersiot}. HiveMQ has one of the highest small message latency, however it is one of the best scaling brokers \cite{paul2026benchmarkingmessagebrokersiot}. Mosquitto was written in C, it supports MQTT \cite{paul2026benchmarkingmessagebrokersiot}. It is one of the best broker for the most resource-constrained hardware, however because it uses single threaded event loop, that can cap its throughput significantly \cite{paul2026benchmarkingmessagebrokersiot}. RabbitMQ was originally developed for AMQP, however over the years it started to support more protocols, initially with multiple drawbacks. Now RabbitMQ has one of the lowest latencies at QoS-1 over MQTT \cite{paul2026benchmarkingmessagebrokersiot}. The remaining drawback is that it does not support MQTT with  QoS-2 \cite{rabbitmq}.\\
 Kafka is a distributed event streaming platform \cite{kafkaintro}. Messages are stored in a durable log and can be replayed. It was designed to handle high throughput \cite{dobbelaere2017kafka}. This resulted in a highly scalable publish-subscribe messaging system with a distributed commit log system \cite{dobbelaere2017kafka}.\\
-\textbf{Conclusion:} Based on the benchmark by Paul et al.~\cite{paul2026benchmarkingmessagebrokersiot}, we chose RabbitMQ as the broker for our brewery system. The main reason is interoperability: RabbitMQ supports multiple protocols, including AMQP and MQTT~\cite{paul2026benchmarkingmessagebrokersiot, rabbitmq}, so our system is not locked into a single protocol as it grows. It also had relatively low latency: over MQTT it reached around 0.4\,ms median latency for small messages, and at QoS~1 and~2 it had among the lowest median latencies of all tested brokers (1.65--2.1\,ms), because it handles acknowledgments asynchronously~\cite{paul2026benchmarkingmessagebrokersiot}.\\
+\textbf{Conclusion:} Based on the benchmark by Paul et al.~\cite{paul2026benchmarkingmessagebrokersiot}, we chose RabbitMQ as the broker for our brewery system. The main reason is interoperability: RabbitMQ supports multiple protocols, including AMQP and MQTT~\cite{paul2026benchmarkingmessagebrokersiot, rabbitmq}, so our system is not locked into a single protocol as it grows. It also had relatively low latency: over MQTT it reached around 0.4\,ms median latency for small messages, and at QoS~1 and~2 it was among the lowest median latencies of all tested brokers (1.65--2.1\,ms), because it handles acknowledgments asynchronously~\cite{paul2026benchmarkingmessagebrokersiot}.\\
 Our machines send heartbeat messages over MQTT with QoS~1 (at-least-once delivery). Losing a heartbeat could make the system wrongly mark a working machine as quarantined and raise a false alarm, so message loss is not acceptable. In the paper's network-failure experiment, QoS~0 lost around 6.5\,\% of messages, while QoS~1 lost none, provided persistent sessions and stable client IDs are used~\cite{paul2026benchmarkingmessagebrokersiot}. QoS~1 can deliver duplicates, but this is harmless for heartbeats, as receiving the same alive message twice does not change the machine's state. We did not choose QoS~2, as its extra handshake adds overhead without a benefit for our use case.
 
-The trade-off is resource usage: RabbitMQ needs considerably more memory than lightweight native brokers such as Mosquitto, and it performed weaker on the most constrained hardware configuration ~\cite{paul2026benchmarkingmessagebrokersiot}. In a real brewery deployment, the broker could run on resource-constrained hardware, where a lighter broker such as Mosquitto might be the better choice. In our project, the system is simulated on a standard computer, where these resource limits do not apply, so we prioritised interoperability and reliable delivery over a minimal footprint.
+The trade-off is resource usage: RabbitMQ needs considerably more memory than lightweight native brokers such as Mosquitto, and it performed weaker on the most constrained hardware configuration \cite{paul2026benchmarkingmessagebrokersiot}. In a real brewery deployment, the broker could run on resource-constrained hardware, where a lighter broker such as Mosquitto might be the better choice. In our project, the system is simulated on a standard computer, where these resource limits do not apply, so we prioritized interoperability and reliable delivery over a minimal footprint.
 
-We use Kafka for scheduler commands and machine replies, mainly because it scales well. As the brewery grows it will add machines, so the scheduler will send and receive more messages. Each machine type has its own topic, and each message uses the machine's ID as its key. Adding a machine means scaling up its type, without creating new topics. Meanwhile RabbitMQ (AMQP) would give lower, more predictable latency \cite{paul2026benchmarkingmessagebrokersiot}, and we already run it for MQTT heartbeats. Kafka's downsides are no consumer tracking and heavier operation \cite{dobbelaere2017kafka}.\\
-
-
+We use Kafka for scheduler commands and machine replies, mainly because it scales well: as the brewery grows it will add machines, so the scheduler will send and receive more messages. Each machine type has its own topic, and each message uses the machine's ID as its key. Adding a machine means scaling up its type, without creating new topics. Meanwhile RabbitMQ (AMQP) would give lower, more predictable latency \cite{paul2026benchmarkingmessagebrokersiot}, and we already run it for MQTT heartbeats. Kafka's downsides are no consumer tracking and heavier operation \cite{dobbelaere2017kafka}; this is an acceptable trade-off for our use cases .\\
 
 \subsubsection*{Containerization} \hfill \\
 We chose Kubernetes as the containerization and orchestration layer for our industry, as it provides great community support and robust features for large-scale deployments, such as self-healing and rolling updates, which are vital for our study case; Docker Swarm was considered as an alternative, however while it provides an easier installation process, Kubernetes appears to be superior in performance \cite{AComparativeStudyKubernetes} \cite{DockerSwarmAndKubernetes}.
@@ -383,29 +380,29 @@ Kubernetes also comes with a variety of different distributions, such as k8s, k3
 - the size of the nodes within the cluster.
 K3s and MicroK8s are ideal with constant computational loads, whereas k0s and k8s can manage high computational spikes more efficiently but require machines with higher memory and cpu capabilities \cite{KubernetesInEdge}.
 
-An additional distribution, however, has been left out of the previous comparison: minikube allows users to easily run their cluster-dependent projects on a local, single-pc cluster; while not being production-ready, minikube proves to be very useful for testing work locally \cite{SelfHostedKubernetes} .
+An additional distribution, however, has been left out of the previous comparison: minikube allows users to easily run their cluster-dependent projects on a local, single-pc cluster; while not being production-ready, minikube proves to be very useful for testing work locally \cite{SelfHostedKubernetes}.
 
 We decided to use k3s and minikube as Kubernetes distributions for our project:
 \begin{itemize}
-    \item \textbf{k3s} will be used in our production environment, as our containers have a constant workload shared on small, IoT-like machines, which fits k3s' use case perfectly
+    \item \textbf{k3s} will be used in our production environment, as our containers have a constant workload shared on small, IoT-like machines, which fits k3s' use case
     \item \textbf{minikube} will be used as a testing distribution to run our project on our computers without having to create a full-fledged Kubernetes cluster
 \end{itemize}
 
 \subsubsection*{Programming languages} \hfill\\
 To meet the requirements for the different parts of the system a few different programming languages will be used. They serve different purposes and have different strengths, which are useful for specific areas of the system.\\
-For the machines C is used, because it has low energy and memory usage. They might be limited in the amount of storage and energy they have, so they might get overloaded if the usage is to high. With using C you also get direct hardware access, which makes it possible to interact directly with sensors and machine parts.\\ 
-For production scheduling, Java is used, as it is important that it is reliable and flexible. Java is a reliable language with robust libraries and has the capability of processing data. It is also able to have a modular design, so each functionality can be a module leading to a strong structure. This also makes it scalable, as more modules can be added if needed. \\
-For machine and inventory monitoring, Java was also used. This was also because of the robust libraries, meaning integration with Redis using Jedis was easy. Furthermore, it made communication with the scheduler easy and reliable, which is especially important for the machine monitoring with heartbeats.
+For the machines C is used, because it has low energy and memory usage \cite{C-Mem}. The machines might be limited in the amount of storage and energy they have, so they might get overloaded if the usage is too high. With using C you also get direct hardware access, which makes it possible to interact directly with sensors and machine parts \cite{Barr_1999}.\\ 
+For production scheduling, Java is used, as the scheduler needs to be reliable and flexible. Java is a reliable language with robust libraries. The Java Platform Module System allows applications to be split into defined modules, making applications easier to maintain and improves encapsulation \cite{java-mod}. Following this, each functionality of the scheduler is implemented as modules, giving a clear structure and making it easier to add new modules as needed. \\
+For machine and inventory monitoring, Java was also used. Redis can be integrated using the Jedis client library \cite{jedis}. Furthermore, having the monitoring and scheduler in the same language makes communication simple and reliable, which is especially important for the machine monitoring with heartbeats.
 
 %-----------------------------------------------------------
 \subsubsection*{Databases} \hfill\\
-When identifying where to store data for this production system, it was found that the data can be split into two categories with different requirements. Production-critical data that must always be correct is kept in a relational database, whereas runtime data that changes rapidly and must be fast to write is kept in an in-memory database. \\
+When identifying where to store data for this production system, it was found that the data can be split into two categories with different requirements. Production-critical data, that must always be correct, is kept in a relational database, whereas runtime data that changes rapidly and must be fast to write is kept in an in-memory database. \\
 PostgreSQL was chosen for the inventory, to keep track of the number of batches of each product waiting between steps (wort, sweet wort, etc.). It is important that this information is correct so that the scheduler never starts a machine that does not have a batch, as that would result in wasted time and lower machine utilization. PostgreSQL guarantees this through ACID transactions \cite{pgabout}.
 Using PostgreSQL, withdrawing a batch is performed as a single atomic, conditional update, so no two machines can ever consume the same batch. Additionally, a CHECK constraint ensures that stock never becomes negative. The inventory will remain correct after a crash or failover, since committed changes are durable and synchronously replicated \cite{pgdocs}. \\
 For the production monitoring and machine management, Redis was chosen to keep track of heartbeats, machine status, batch location and information on quarantined and stopped machines.
 A recovery state is persisted using Redis' append-only file (AOF) so that it survives a scheduler restart and it is written before the scheduler reacts to a failure. Redis' sub-millisecond latency ensures that this write does not delay fault handling\cite{redis}.
 This data is small, changes often and is overwritten, so it does not need to be kept as history.
-This could be stored in PostgreSQL, but it would add frequent, disposable writes to the synchronously replicated inventory database. In this project Redis is deployed as a single instance, so its state survives a restart but not the loss of the Redis node. Adding replication would be a natural next step.
+This could be stored in PostgreSQL, but it would add frequent, disposable writes to the synchronously replicated inventory database. In this project, Redis is deployed as a single instance, so its state survives a restart but not the loss of the Redis node.
 
 
 \begin{comment}
@@ -432,19 +429,35 @@ PostgreSQL is used for beer monitoring because the data must be written correctl
 \end{comment}
 %---------------------------------------------------------
 
+\subsubsection{Context diagram}
+In Figure~\ref{fig:context}, we have identified a simplified version of our beer factory in its context. Our simulated beer factory would need hops, malt, water, yeast and CO2 as inputs. The output, beer, would be sent to a packaging management system. Some of the output would be considered waste and sent to the Waste Management Facility. For simplification purposes, we decided not to include these ingredients as inputs, as our beer factory is about optimizing production through the scheduler and its architecture.
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=1\linewidth]{images/contextdiagram.pdf}
+    \caption{Context diagram}
+    \label{fig:context}
+\end{figure}
+\subsubsection{Component view}
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=1\linewidth]{images/component_view.pdf}
+    \caption{Component view}
+    \label{fig:component_view}
+\end{figure}
+Figure~\ref{fig:component_view} shows different logical components of the system and the communication between them. The system is divided into: the operator's frontend, the backend containing the scheduler, and one controller per machine. The frontend can talk with the backend through HTTP using an API. The backend and the machine controllers exchange different types of messages over two buses. Kafka carries the commands of the scheduler and the replies of the machines. The heartbeat of each machine is carried through MQTT. The backend keeps the current state of production in Redis and persistent data in Postgres. Because the machines only communicate through the buses, one machine can fail or be added without changing the others, which supports availability and integrability.
 \subsubsection{Feature level}
 Our feature model consists of 5 top-level features. Supply chain (mandatory) includes inventory monitoring: Postgres's inventory table tracks finished outputs. Production scheduling offers two alternative approaches, only one can be selected during a run. Production line is mandatory, with six steps. Each step gets the commands from the scheduler over Kafka topics. The machines then execute the commands and send heartbeats over MQTT. Machine management covers add/remove machines, flush recovery and operator STOP/Resume. The first two require machine monitoring via heartbeats, because a new machine gets work only after its first heartbeat. If two heartbeats are missed the machine will be quarantined and after joining again, a FLUSH command is sent to clean out the machine. Production monitoring combines heartbeat-based machine monitoring with an optional operator dashboard, reading the backend API. The ``requires" edges show the core dependency: recovery, scaling and the dashboard all rely on the heartbeat stream.
 \begin{figure}[h!]
     \centering
-    \includegraphics[width=1\linewidth]{images/featurelevel.png}
+    \includegraphics[width=1\linewidth]{images/featurelevel.pdf}
     \caption{Feature Level Architecture }
     \label{fig:FeatureLevel}
 \end{figure}
 \subsubsection{Analysis level}
-To refine the features from the the feature level diagram we made a diagram showing the analysis architecture. This specifies what the functionalities of the system must be, to realize the features. This can be seen in Figure~\ref{fig:FAA}.
+To refine the features from the the feature level diagram we made a diagram showing the analysis architecture, which can be seen on Figure \ref{fig:FAA}. This specifies what the functionalities of the system must be, to realize the features. 
 \begin{figure}[h!]
     \centering
-    \includegraphics[width=0.85\linewidth]{images/FAA.png}
+    \includegraphics[width=0.85\linewidth]{images/FAA.pdf}
     \caption{Feature Analysis Architecture (FAA)}
     \label{fig:FAA}
 \end{figure}
@@ -456,47 +469,29 @@ The figure shows the main device functions in the system, written with an ``AF\_
 \textbf{Description (RQ):} Handles all interactions with the operator: receives operator commands, and presents machine, batch and monitoring information on the dashboard. \\
 \textbf{Ports (Input):} Operator input (from Operator), DashboardData (from AF\_Monitoring), MachineList, BatchStatus (from AF\_Backend) \\
 \textbf{Ports (Output):} DashboardView, AddRemoveReq, StopResumeCmd \\
-
 \textbf{AF\_Monitoring} \\
 \textbf{Description (RQ):} Monitors the machines using their heartbeats and determines the health of each machine. \\
 \textbf{Ports (Input):} Heartbeats (from AF\_Machines) \\
 \textbf{Ports (Output):} MachineHealth, DashboardData  \\
-
 \textbf{AF\_Backend} \\
 \textbf{Description (RQ):} Handles the scheduling of the production (Greedy or Star), the discovery of new machines, and flush recovery. Provides machine and batch data to the OperatorInterface. \\
 \textbf{Ports (Input):} BatchDone, BatchFailed, MachineReg (from AF\_Machines), ResourceAvailability (from AF\_Inventory), MachineHealth (from AF\_Monitoring), AddRemoveReq, StopResumeCmd (from AF\_OperatorInterface) \\
 \textbf{Ports (Output):} StartBatchCommand, FlushCommand, MachineAccept, MachineList, BatchStatus \\
-
 \textbf{AF\_Inventory} \\
 \textbf{Description (RQ):} Keeps track of the stock levels and tells the scheduler whether there are enough resources to start a batch. \\
-\textbf{Ports (Input):} IngredientUse (from AF\_Machines), Delivery (from Suppliers) \\
+\textbf{Ports (Input):} IngredientAdd (from AF\_Machines) \\
 \textbf{Ports (Output):} ResourceAvailability \\
-
 \textbf{AF\_Machines} \\
 \textbf{Description (RQ):} The machines in the production line (mashing, lautering, boiling, whirlpooling, fermentation \& maturation, and filtering), responsible for producing the beer. \\
 \textbf{Ports (Input):} StartBatchCommand, FlushCommand, MachineAccept (from AF\_Backend) \\
-\textbf{Ports (Output):} Heartbeats (to AF\_Monitoring), BatchDone, BatchFailed, MachineReg, IngredientUse, FinishedBatch, FlushBeer\\
-\subsubsection{Component view}
-\begin{figure}[h!]
-    \centering
-    \includegraphics[width=1\linewidth]{images/component_view.pdf}
-    \caption{Component view}
-    \label{fig:component_view}
-\end{figure}
-Figure~\ref{fig:component_view} shows different logical components of the system and the communication between them. The system is divided into: the operator's frontend, the backend containing the scheduler, and one controller per machine. The frontend can talk with the backend through HTTP using an API. The backend and the machine controllers exchange different tyeps of messages over two buses. Kafka carries the commands of the scheduler and the replies of the machines. The heartbeat of each machine is carried through MQTT. The backend keeps the current state of production in Redis and persistent data in Postgres. Because the machines only communicate through the buses, one machine can fail or be added without changing the others, which supports availability and integrability.
-\subsubsection{Context diagram}
-In Figure~\ref{fig:context}, we have identified a simplified version of our beer factory in its context. Our simulated beer factory would need hops, malt, water, yeast and CO2 as inputs. The output, beer, would be sent to a packaging management system. Some of the output would be considered waste and sent to the Waste Management Facility. For simplification purposes, we decided not to include these ingredients as inputs, as our beer factory is about optimizing production through the scheduler and its architecture.
-\begin{figure}[h!]
-    \centering
-    \includegraphics[width=1\linewidth]{images/contextdiagram.png}
-    \caption{Context diagram}
-    \label{fig:context}
-\end{figure}
+\textbf{Ports (Output):} Heartbeats, BatchDone, BatchFailed, MachineReg, IngredientUse, FinishedBatch, FlushBeer\\
+
+
 \subsubsection{Sequence diagram}
 In Figure~\ref{fig:sequence} a sequence diagram for one run of the production line in the factory can be seen. The scheduler sends the start message for each machine (step 4), which will then run for a given amount of time. When a machine is done the scheduler will send the start message to the next machine on repeat, marked by the box in the figure, until the production is done. Note that all communication between the scheduler and the machines is done with a message bus. There are two alternative routes that can be taken, depending on the type of scheduler, shown in the Alt box. The difference is in the way the scheduler starts a new batch.
 \begin{figure}[h!]
     \centering
-    \includegraphics[width=1\linewidth]{images/sequence_diagram.png}
+    \includegraphics[width=1\linewidth]{images/sequence_diagram.pdf}
     \caption{Sequence diagram}
     \label{fig:sequence}
 \end{figure}
@@ -520,7 +515,7 @@ The main constraints for the system is:
 To specify the inter-behavior between the function blocks (FB) a Network of Timed Automata (NTA) was made. This can be seen in Figure~\ref{fig:NTA}.
 \begin{figure}[h!]
     \centering
-    \includegraphics[width=0.5\linewidth]{images/NTA.png}
+    \includegraphics[width=0.5\linewidth]{images/NTA.pdf}
     \caption{NTA for the TAs}
     \label{fig:NTA}
 \end{figure}
@@ -532,29 +527,29 @@ The machines follow the template in Figure~\ref{fig:mashing}.
     \includegraphics[width=0.5\linewidth]{images/mashing.png}
     \caption{Mashing}
     \label{fig:mashing}
-\end{figure}
+\end{figure}\\
 The tanks, which can be seen in Figure~\ref{fig:tanks}, are modeled so they can run concurrently, since they are the bottleneck. 
 %This is because the tanks need to be able to "run" concurrently, as a way to try and minimize the bottleneck they establish. 
 \begin{figure}[h!]
     \centering
-    \includegraphics[width=1\linewidth]{images/tanks.png}
+    \includegraphics[width=1\linewidth]{images/tanks.pdf}
     \caption{Tanks}
     \label{fig:tanks}
-\end{figure}
+\end{figure}\\
 The scheduler automaton in Figure~\ref{fig:star_scheduler} models the Star scheduler. The hub-and-spoke shape, with one location per machine around the central location, lets multiple batches be in production at the same time. 
 \begin{figure}[h!]
     \centering
-    \includegraphics[width=1\linewidth]{images/scheduler.png}
+    \includegraphics[width=1\linewidth]{images/scheduler.pdf}
     \caption{Star Scheduler}
     \label{fig:star_scheduler}
 \end{figure}
 
-We checked deadlock freedom (\texttt{A[] not deadlock}), that the buffers between steps never become negative (\texttt{A[] wort\_batches >= 0}, and likewise for sweet wort), and that every location of every machine and the scheduler is reachable (\texttt{E<>}), i.e.\ each step can be executed. All queries were satisfied, as can be seen in Figure~\ref{fig:verification}. This means the model is deadlock-free and that every step can be executed.
+We checked deadlock freedom (\texttt{A[] not deadlock}), that the buffers between steps never become negative (\texttt{A[] wort\_batches >= 0}, and likewise for sweet wort), and that every location of every machine and the scheduler is reachable (\texttt{E<>}), i.e. each step can be executed. All queries were satisfied, as can be seen in Figure~\ref{fig:verification}. This means the model is deadlock-free and that every step can be executed.
 %Different verifications were made to ensure that each machine functions as expected, by checking that each step in the Timed Automata is executed. This is done by specify the intra-behavior in each TA. It is also verified if there are any deadlock and if the batch production is as expected through the production line. This is done by checking the inter-behavior between the machines and the scheduler. The check of the verifications can be seen on figure \ref{fig:verification}.
 \begin{figure}[h!]
     \centering
-    \includegraphics[width=1\linewidth]{images/verification.png}
-    \caption{Verification of TAs in UPPAAL}
+    \includegraphics[width=1\linewidth]{images/verification.pdf}
+    \caption{Verification of TA in UPPAAL}
     \label{fig:verification}
 \end{figure}
 
@@ -577,7 +572,7 @@ To test the design of the scheduler in our system we made a technology-oriented 
 %Performance is . Efficiency is , meaning that a higher utilization of a machine is desirable for higher efficiency.
 \subsubsection{Hypotheses}
 \leavevmode\\
-For 24, 50 and 100 batches, H0: both schedulers give the same production time (makespan) (Test 1) and utilization (Test 2). H1: Star gives a shorter production time and a higher utilization. \\
+For 24, 50 and 100 batches, H0: both schedulers give the same production time (makespan) (Test 1) and utilization \\(Test 2). H1: Star gives a shorter production time and a higher utilization. \\
 Measurements: Makespan in simulated hours, from the start of the first mash to the end of the last filtering, taken from the MAKESPAN in the log. Machine utilization = n × duration / (count × makespan), per machine type, where n is the number of batches and count is is the number of machines of that type.
 \begin{comment}
 \subsubsection*{Test 1 (Performance)} 
@@ -620,13 +615,13 @@ To avoid drift from the system affecting the results, the runs of the two schedu
 \subsection{Analysis}
 \label{sec:analysis}
 \subsubsection{Performance}
+For all batch sizes the Star Scheduler was consistently faster than the Greedy Scheduler, as can be seen in Figure~\ref{fig:prodtime}. Since all 5 runs per condition gave identical makespans, the difference is caused by the scheduling rule and not by noise. Based on this the null hypothesis is rejected and the alternative hypothesis is accepted. 
 \begin{figure}[h!]
     \centering
     \includegraphics[width=0.85\linewidth]{images/ProdTime.png}
     \caption{Production Time per scheduler and batch size}
     \label{fig:prodtime}
-\end{figure}
-For all batch sizes the Star Scheduler was consistently faster than the Greedy Scheduler, as can be seen in Figure~\ref{fig:prodtime}. Since all 5 runs per condition gave identical makespans, the difference is caused by the scheduling rule and not by noise. Based on this the null hypothesis is rejected and the alternative hypothesis is accepted. \\
+\end{figure}\\
 The production time also stays within the limits of QAR-1 (Table \ref{tab:qa-requirements}), e.g. the expected production time for 24 batches with the Star Scheduler is 390 hours and the actual time is 390 hours. This means the difference is 0\% in the experiment, well within the 5\% limit. This means the Star scheduler reaches the theoretical optimum, so the scheduling rule cannot be further improved in this setup. \\ 
 As the difference in production time was biggest at 24 batches, we hypothesized that this trend would follow for all batch sizes that are multiples of the number of tanks. In Figure~\ref{fig:performance} a graph showing the predicted production time difference can be seen. It is made based on the production times logged for 100 batches, so some differences would be expected but it gives an idea of the trend in time difference. 
 \begin{figure}[h!]
@@ -660,7 +655,7 @@ As this experiment had fixed times and no failures the optimal results Star had 
 
 \section{Conclusion}
 \label{sec:conclusion}
-We designed a software architecture for an Industry 4.0 beer factory in such a way, so that the bottleneck of the line is used as well as possible. We created an architecture in which a central scheduler is steering the factory by sending commands to machines over a message bus and monitoring them with heartbeats.
+We designed a software architecture for an Industry 4.0 beer factory in such a way, so that the bottleneck of the line is mitigated as well as possible. We created an architecture in which a central scheduler is steering the factory by sending commands to machines over a message bus and monitoring them with heartbeats.
 
 The experiment answers our research questions. The performance, as we defined it, was maximized by the Star scheduler, which was faster than the Greedy scheduler at 24, 50 and 100 batches. Efficiency, measured as the utilization of fermentation tanks, increases when a batch is started before a tank becomes free. The Star scheduler reached a higher tank utilization at every batch size.
 
@@ -677,10 +672,12 @@ While this study gives valuable insight into the creation of a functioning beer 
 The first step that we think should be taken for this project is the addition of different beer recipes, which would re-use the existing production line to make different beer types; this would be nicely paired with the addition of sensors that could monitor the different batches' physical properties while in the production line to ensure the highest possible beer quality and the mechanical integrity of every machine.\\
 Next, work on the 24/7 deployment should be conducted: our current implementation requires an Operator to specify the number of batches to produce so that the Star Scheduler can optimize production, but real, continuous beer production might be needed in a bigger beer factory.
 
+\newpage
 \bibliographystyle{IEEEtran}
 \bibliography{references}
 \vspace{12pt}
 \newpage
+\onecolumn
 \section*{Contributions}
 \begin{table}[!htbp]
 \centering
@@ -689,31 +686,29 @@ Next, work on the 24/7 deployment should be conducted: our current implementatio
 \renewcommand{\arraystretch}{1.2}
 \setlength{\tabcolsep}{3pt}
 \footnotesize
-\begin{tabularx}{\columnwidth}{|>{\raggedright\arraybackslash}X|*{5}{>{\centering\arraybackslash}p{0.85cm}|}}
+\begin{tabularx}{\columnwidth}{|>{\raggedright\arraybackslash}X|*{5}{>{\centering\arraybackslash}p{2cm}|}}
 \hline
 \textbf{Activity} & \textbf{Jedrzej Tomasz Miga} & \textbf{Katrín Viktoría Hjartardóttir} & \textbf{Márton Szőllős} & \textbf{Nicola Picarella} & \textbf{Vera Kirk Jeppesen} \\
 \hline
-Case study scoping (brewery domain) & \% & \% & \% & \% & \% \\
+Case study scoping (brewery domain) & 20\% & 20\% & 20\% & 20\% & 20\% \\
 \hline
-Defining use cases & \% & \% & \% & \% & \% \\
+Defining use cases & 19\% & 19\% & 19\% & 24\% & 19\% \\
 \hline
-Quality attribute scenarios & \% & \% & \% & \% & \% \\
+Quality attribute scenarios \& tactics & 15\% & 40\% & 15\% & 15\% & 15\% \\
 \hline
-Architecture design and modelling (PlantUML / Visual Paradigm) & \% & \% & \% & \% & \% \\
+Architecture design and modeling & 16\% & 21\% & 21\% & 21\% & 21\% \\
 \hline
-Technology selection (message broker, protocols) & \% & \% & \% & \% & \% \\
+Technology selection & 20\% & 20\% & 20\% & 20\% & 20\% \\
 \hline
-Scheduler and machine implementation (C) & \% & \% & \% & \% & \% \\
+Scheduler and machine implementation & 19\% & 19\% & 19\% & 19\% & 24\% \\
 \hline
-Messaging and heartbeat (MQTT) & \% & \% & \% & \% & \% \\
+Backend implementation & 10\% & 10\% & 35\% & 35\% & 10\% \\
 \hline
-Backend implementation (Java) & \% & \% & \% & \% & \% \\
+Formal verification (UPPAAL) & 21\% & 19\% & 18\% & 21\% & 21\% \\
 \hline
-Formal verification (UPPAAL) & \% & \% & \% & \% & \% \\
+Experiments and evaluation & 30\% & 10\% & 10\% & 10\% & 40\% \\
 \hline
-Experiments and evaluation & \% & \% & \% & \% & \% \\
-\hline
-Writing final report & \% & \% & \% & \% & \% \\
+Writing final report & 20\% & 20\% & 20\% & 20\% & 20\% \\
 \hline
 \end{tabularx}
 \end{table}
@@ -741,13 +736,7 @@ Filtering \& Carbonation   & 2\,h                  & Beer           & Finished b
 \end{tabular}
 \end{table}
 
-\subsection{Requirement linking}
-\begin{figure}[!h]
-    \centering
-    \includegraphics[width=1\linewidth]{images/req_link.drawio.pdf}
-    \caption{Requirements linked to features}
-    \label{fig:requirement-linking}
-\end{figure}
+
 
 \subsection{Functional requirements - additional}
 \begin{table*}[h!]
@@ -789,5 +778,14 @@ A simulated out-of-range value produces an alarm on the supervisor screen. & W \
 \bottomrule
 \end{tabular}
 \end{table*}
+
+\newpage
+\subsection{Requirement linking}
+\begin{figure}[!h]
+    \centering
+    \includegraphics[width=1\linewidth]{images/req_link.drawio.pdf}
+    \caption{Requirements linked to features}
+    \label{fig:requirement-linking}
+\end{figure}
 
 \end{document}
