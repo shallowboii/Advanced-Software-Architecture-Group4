@@ -14,7 +14,7 @@ in [beer_factory/deploy/README.md](beer_factory/deploy/README.md).
 | `beer_factory/backend` | The scheduler (Greedy or Star), its HTTP API and the mock machines (Java) | [backend/README.md](beer_factory/backend/README.md) |
 | `beer_factory/dashboard` | The operator dashboard, a desktop window (Python, Tkinter) | [dashboard/README.md](beer_factory/dashboard/README.md) |
 | `beer_factory/deploy` | Kubernetes manifests and the image script | [deploy/README.md](beer_factory/deploy/README.md) |
-| `docs` | Design notes, e.g. how machines join | |
+| `docs` | Design notes and the UPPAAL models | |
 
 ## You need
 
