@@ -1,7 +1,6 @@
 # Machine discovery: design, trade-offs and known issues
 
-Status: on branch `feat/add_new_machine_instances`, on top of the merged
-`nicolaTasks` recovery (quarantine, FLUSH, operator STOP). How to run it:
+Status: implemented and merged into `master`. How to run it:
 `src/beer_factory/deploy/README.md`, section "How machines join".
 
 ## What changed
